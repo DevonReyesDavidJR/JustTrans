@@ -1,0 +1,101 @@
+importScripts('tiling.js', 'series.js', 'bubble.js', 'gemini.js', 'cache.js', 'pipeline.js');
+
+// Trang web và phần chạy trong trang không đọc được bộ nhớ chứa key.
+chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+
+const getKey = async () => {
+  const { apiKey } = await chrome.storage.local.get('apiKey');
+  if (apiKey !== undefined) return apiKey;
+  try {
+    const { geminiApiKey } = await (await fetch(chrome.runtime.getURL('config.local.json'))).json();
+    if (geminiApiKey) await chrome.storage.local.set({ apiKey: geminiApiKey });
+    return geminiApiKey;
+  } catch { return undefined; }
+};
+chrome.runtime.onInstalled.addListener(getKey);
+
+// Nhiều máy chủ ảnh chỉ trả ảnh khi yêu cầu ghi rõ đến từ trang truyện.
+const refererSet = new Map();
+const setReferer = async (host, referer) => {
+  if (refererSet.get(host) === referer) return;
+  let id = 7;
+  for (const ch of host) id = (id * 31 + ch.charCodeAt(0)) % 1e9;
+  id++;
+  await chrome.declarativeNetRequest.updateSessionRules({
+    removeRuleIds: [id],
+    addRules: [{
+      id,
+      action: { type: 'modifyHeaders', requestHeaders: [{ header: 'referer', operation: 'set', value: referer }] },
+      condition: { requestDomains: [host], initiatorDomains: [chrome.runtime.id], resourceTypes: ['xmlhttprequest'] },
+    }],
+  });
+  refererSet.set(host, referer);
+};
+
+const downloader = (pageUrl) => async ({ url, dataUrl }) => {
+  if (dataUrl) {
+    if (!dataUrl.startsWith('data:')) throw new Error('bad data');
+    return (await fetch(dataUrl)).blob();
+  }
+  const u = new URL(url);
+  if (!/^https?:$/.test(u.protocol)) throw new Error('unsupported');
+  await setReferer(u.hostname, new URL(pageUrl).origin + '/');
+  const res = await fetch(url, { credentials: 'include', signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.blob();
+};
+
+const notesFor = async (pageUrl) => {
+  const { series = {}, seriesByKey = {} } = await chrome.storage.local.get(['series', 'seriesByKey']);
+  return series[seriesByKey[MT.seriesKey(pageUrl)]]?.notes || '';
+};
+
+const translate = async (msg, sender) => {
+  const [key, notes, { exhausted = {} }] = await Promise.all([getKey(), notesFor(sender.tab.url), chrome.storage.session.get('exhausted')]);
+  try {
+    return await MT.translateBatch({
+      ...msg, notes, download: downloader(sender.tab.url), cache: MT.cache,
+      ask: (q) => MT.translateTiles({ key, ...q, exhausted, fetch: (...a) => fetch(...a) }),
+    });
+  } finally {
+    if (Object.keys(exhausted).length) await chrome.storage.session.set({ exhausted });
+  }
+};
+
+// Ảnh không tải được thì chụp phần đang hiện trên màn hình và cắt lấy đúng ảnh đó.
+const capture = async ({ rect, viewW }, sender) => {
+  if (!sender.tab.active) throw new Error('inactive');
+  const shot = await createImageBitmap(await (await fetch(await chrome.tabs.captureVisibleTab(sender.tab.windowId, { format: 'png' }))).blob());
+  const k = shot.width / viewW;
+  const c = new OffscreenCanvas(Math.round(rect.w * k), Math.round(rect.h * k));
+  c.getContext('2d').drawImage(shot, rect.x * k, rect.y * k, rect.w * k, rect.h * k, 0, 0, c.width, c.height);
+  const u = new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
+  let s = '';
+  for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000));
+  return { dataUrl: 'data:image/png;base64,' + btoa(s) };
+};
+
+const checkKey = async ({ key }) => {
+  await MT.translateTiles({ key: key || (await getKey()), tiles: [], fetch: (...a) => fetch(...a) });
+  return {};
+};
+
+const handlers = {
+  translate, capture, checkKey,
+  openOptions: async () => { await chrome.runtime.openOptionsPage(); return {}; },
+  cacheCount: async () => ({ count: await MT.cache.count() }),
+  clearCache: async () => { await MT.cache.clear(); return {}; },
+};
+
+let active = 0, beat;
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  const fn = Object.hasOwn(handlers, msg?.type) && handlers[msg.type];
+  if (!fn) return false;
+  // Giữ phần nền không bị trình duyệt tắt giữa chừng khi đang chờ AI.
+  if (active++ === 0) beat = setInterval(() => chrome.runtime.getPlatformInfo(), 20000);
+  fn(msg, sender).then(
+    (r) => reply({ ok: true, ...r }),
+    (e) => reply({ ok: false, kind: e.kind || 'network', message: String(e.message || e), retryMs: e.retryMs || 0 }),
+  ).finally(() => { if (--active === 0) clearInterval(beat); });
+  return true;
+});
