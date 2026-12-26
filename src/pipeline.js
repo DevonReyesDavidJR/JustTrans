@@ -59,7 +59,7 @@
     const good = loaded.flatMap((v, i) => (v ? [{ ...v, img: i }] : []));
     if (!good.length) return { regions: [], failed };
 
-    const key = await hex(new TextEncoder().encode(JSON.stringify([1, notes, loaded.map((v) => v?.hash)])));
+    const key = await hex(new TextEncoder().encode(JSON.stringify([2, notes, loaded.map((v) => v?.hash)])));
     const hit = await cache.get(key);
     if (hit) return { regions: hit, failed, cached: true };
 
@@ -103,21 +103,23 @@
       }));
       for (const b of await ask({ tiles: data, notes, context })) {
         const t = chunk[b.i], h = t.y1 - t.y0;
-        boxes.push({ x: b.x * width, y: t.y0 + b.y * h, w: b.w * width, h: b.h * h, src: b.src, vi: b.vi });
+        boxes.push({ x: b.x * width, y: t.y0 + b.y * h, w: b.w * width, h: b.h * h, c: b.c, src: b.src, vi: b.vi });
       }
     }
 
     const regions = [];
-    for (const b of MT.dedupe(boxes)) {
+    const unique = MT.dedupe(boxes);
+    for (const b of unique) {
       if (!MT.toImageRegion(b, spans, width)) continue; // thuộc về nhóm bên cạnh
-      const mx = b.w * 0.4 + 40, my = b.h * 0.5 + 40;
+      const mx = Math.max(80, b.w * 0.4) + 40, my = Math.max(100, b.h) + 40;
       const x0 = Math.max(0, b.x - mx), y0 = Math.max(0, b.y - my);
       const x1 = Math.min(width, b.x + b.w + mx), y1 = Math.min(y, b.y + b.h + my);
       const [c, g] = draw(spans, width, x0, y0, x1 - x0, y1 - y0);
-      const r = MT.refine(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { x: b.x - x0, y: b.y - y0, w: b.w, h: b.h });
+      const r = MT.refine(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { x: b.x - x0, y: b.y - y0, w: b.w, h: b.h }, b.c,
+        unique.filter((o) => o !== b).map((o) => ({ x: o.x - x0, y: o.y - y0, w: o.w, h: o.h })));
       const at = { ...r.box, x: r.box.x + x0, y: r.box.y + y0 };
       const pos = MT.toImageRegion(at, spans, width);
-      if (pos) regions.push({ ...pos, src: b.src, vi: b.vi, bg: r.bg, solid: r.solid });
+      if (pos) regions.push({ ...pos, src: b.src, vi: b.vi, bg: r.bg, bg2: r.bg2, dir: r.dir, fg: r.fg, solid: r.solid });
     }
     for (const s of spans) s.bitmap.close();
     if (!failed.length) await cache.set(key, regions);

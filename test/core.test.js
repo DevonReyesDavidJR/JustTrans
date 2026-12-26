@@ -86,3 +86,34 @@ test('ô chữ không lấn viền bong bóng bầu dục', () => {
   for (const [x, y] of [[b.x, b.y], [b.x + b.w - 1, b.y], [b.x, b.y + b.h - 1], [b.x + b.w - 1, b.y + b.h - 1]]) assert.equal(d[(y * 400 + x) * 4], 250);
   assert.ok(b.w > 150 && b.h > 60);
 });
+test('cùng một câu đọc từ hai đoạn ảnh chỉ giữ một', () => {
+  const at = (y, src) => ({ x: 100, y, w: 100, h: 20, src });
+  assert.equal(MT.dedupe([at(100, '작게'), at(114, '작게')]).length, 1);
+  assert.equal(MT.dedupe([at(100, '작게'), at(300, '작게')]).length, 2);
+  assert.equal(MT.dedupe([at(100, '하나'), at(114, '둘')]).length, 2);
+});
+test('chữ vàng trên tranh: giữ màu vàng, che cả dòng bị khoanh sót', () => {
+  const W = 400, H = 300, d = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const row = (y >= 100 && y < 130) || (y >= 142 && y < 172);
+    const ink = row && x > 80 && x < 320 && x % 30 < 18 && (x % 30 < 6 || y % 42 < 26);
+    d.set([...(ink ? [255, 225, 77] : (x + y) % 60 < 30 ? [70, 90, 120] : [30, 40, 60]), 255], (y * W + x) * 4);
+  }
+  const r = MT.refine(d, W, H, { x: 90, y: 142, w: 220, h: 30 }, [250, 220, 80]);
+  assert.deepEqual(r.fg, [255, 225, 77]);
+  assert.equal(r.solid, false);
+  assert.ok(r.box.y <= 100 && r.box.y + r.box.h >= 172, JSON.stringify(r.box));
+  assert.ok(Math.abs(r.bg[0] - 255) > 100, 'nền không được lấy màu chữ');
+});
+test('chữ trắng viền đen: lấy màu trắng dù AI đoán màu viền; chữ đen thường vẫn là đen', () => {
+  const draw = (fill, stroke) => {
+    const W = 300, H = 160, d = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const gx = (x - 60) % 40, on = x >= 60 && x < 240 && y >= 60 && y < 100, core = on && gx >= 4 && gx < 20 && y >= 64 && y < 96, rim = on && gx < 24;
+      d.set([...(core ? fill : rim ? stroke : [190, 138, 106]), 255], (y * W + x) * 4);
+    }
+    return MT.refine(d, W, H, { x: 60, y: 60, w: 184, h: 40 }, [0, 0, 0]).fg;
+  };
+  assert.deepEqual(draw([255, 255, 255], [17, 17, 17]), [255, 255, 255]);
+  assert.deepEqual(draw([17, 17, 17], [17, 17, 17]), [17, 17, 17]);
+});

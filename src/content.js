@@ -17,7 +17,8 @@
     .page{position:absolute;overflow:visible}
     .t{position:absolute;display:flex;align-items:center;justify-content:center;text-align:center;box-sizing:border-box;
        font-family:"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;font-weight:600;line-height:1.22;overflow-wrap:break-word}
-    .t.loose{border-radius:6px}
+    .c{position:absolute}
+    .c.loose{border-radius:6px}
     .again{position:absolute;top:12px;left:12px}
     .panel{position:fixed;right:16px;bottom:16px;display:flex;flex-direction:column;gap:8px;max-width:280px;padding:10px 12px;border-radius:10px;
        background:#1d1f24;color:#f1f2f4;font:13px/1.4 "Segoe UI",Roboto,Arial,sans-serif;pointer-events:auto;box-shadow:0 4px 16px rgba(0,0,0,.35)}
@@ -75,20 +76,36 @@
     }
   };
 
+  const light = (c) => {
+    const [r, g, b] = c.map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  // Giữ nguyên màu chữ gốc; nếu màu đó chìm vào nền thì viền thêm cho dễ đọc.
+  const outline = (r) => {
+    const f = light(r.fg), weak = [r.bg, r.bg2 || r.bg].some((c) => (Math.max(f, light(c)) + 0.05) / (Math.min(f, light(c)) + 0.05) < 3.5);
+    return weak ? `;-webkit-text-stroke:.16em ${f > 0.35 ? '#111' : '#fff'};paint-order:stroke fill` : '';
+  };
+
   const drawPage = (p) => {
     p.view?.remove();
     p.view = document.createElement('div');
     p.view.className = 'page';
     p.k = null;
+    // Mọi miếng che nằm dưới mọi chữ, để miếng che này không đè lên bản dịch của ô bên cạnh.
+    const covers = document.createElement('div'), texts = document.createElement('div');
+    p.view.append(covers, texts);
     for (const r of p.regions) {
+      const at = `left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%;`;
+      const cover = document.createElement('div');
+      cover.className = r.solid ? 'c' : 'c loose';
+      cover.style.cssText = at + `background:${r.bg2 ? `linear-gradient(${r.dir === 'v' ? 'to bottom' : 'to right'},rgb(${r.bg.join()}),rgb(${r.bg2.join()}))` : `rgb(${r.bg.join()})`}`;
       const b = document.createElement('div'), s = document.createElement('span');
-      b.className = r.solid ? 't' : 't loose';
+      b.className = 't';
       s.textContent = r.vi;
       b.append(s);
-      const dark = r.bg[0] * 0.299 + r.bg[1] * 0.587 + r.bg[2] * 0.114 < 140;
-      b.style.cssText = `left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%;`
-        + `background:rgba(${r.bg.join()},${r.solid ? 1 : 0.9});color:${dark ? '#fff' : '#111'}`;
-      p.view.append(b);
+      b.style.cssText = at + `color:rgb(${r.fg.join()})` + outline(r);
+      covers.append(cover);
+      texts.append(b);
     }
     if (p.error) {
       const b = document.createElement('button');

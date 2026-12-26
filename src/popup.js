@@ -4,7 +4,8 @@ const say = (t, bad) => { $('msg').textContent = t; $('msg').className = bad ? '
 
 (async () => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  let { series = {}, seriesByKey = {} } = await chrome.storage.local.get(['series', 'seriesByKey']);
+  let { series = {}, seriesByKey = {}, update } = await chrome.storage.local.get(['series', 'seriesByKey', 'update']);
+  if (update) { $('new').hidden = false; $('newlink').textContent = `Có bản ${update.version}. Cập nhật`; $('newlink').onclick = (e) => { e.preventDefault(); chrome.runtime.openOptionsPage(); }; }
   $('opt').onclick = (e) => { e.preventDefault(); chrome.runtime.openOptionsPage(); };
   if (!/^https?:/.test(tab?.url || '')) { say('Hãy mở một chương truyện trước.', true); for (const i of ['go', 'name', 'notes']) $(i).disabled = true; return; }
 

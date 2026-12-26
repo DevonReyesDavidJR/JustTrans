@@ -60,6 +60,10 @@ test('bị từ chối nội dung', async () => {
   const b = { status: 200, body: { promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } } };
   assert.equal((await run([b, b])).err.kind, 'blocked');
 });
+test('đọc màu chữ, bỏ qua màu sai định dạng', async () => {
+  const r = await run([ok([{ ...item, c: '#FFe14d' }, { ...item, c: 'red;x' }])]);
+  assert.deepEqual(r.out.map((x) => x.c), [[255, 225, 77], null]);
+});
 test('bỏ ô hỏng', async () => {
   const r = await run([ok([{ ...item, i: 5 }, { ...item, box: [1, 2] }, { ...item, vi: ' ' }, { ...item, box: [300, 1, 100, 2] }, null, item])]);
   assert.equal(r.out.length, 1);

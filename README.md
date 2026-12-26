@@ -16,6 +16,14 @@ API key: dán vào phần cài đặt của extension, hoặc tạo tệp `confi
 
 Ghi tên nhân vật và cách xưng hô vào ô ghi chú để các chương dịch nhất quán.
 
+## Tự cập nhật
+1. Mở phần cài đặt của extension, bấm **Chọn thư mục cài đặt**, chọn đúng thư mục đã nạp vào Chrome.
+2. Khi Chrome hỏi quyền, chọn **Cho phép trong mọi lần truy cập**.
+
+Extension kiểm tra GitHub mỗi 6 giờ và khi mở Chrome, rồi tự cài nếu bạn không dịch trong 10 phút gần nhất. Nếu Chrome thu lại quyền ghi, biểu tượng hiện chữ "Mới"; mở phần cài đặt và bấm **Cập nhật**. Key, ghi chú và bản dịch đã lưu được giữ nguyên.
+
+**Phát hành bản mới:** tăng `version` trong `manifest.json` rồi push lên nhánh `main`. Repo phải ở chế độ public.
+
 ## Giới hạn
 - Ảnh được gửi tới Google để dịch.
 - Mỗi lần mở chương mới phải bấm nút lại.
@@ -23,4 +31,4 @@ Ghi tên nhân vật và cách xưng hô vào ô ghi chú để các chương d�
 - Trang chặn tải ảnh thì extension chụp màn hình, nên chỉ dịch được phần đang xem.
 
 ## Kiểm thử
-`node --test test/*.test.js` và `node test/e2e.js` (cần Playwright; `REAL=1` gọi Gemini thật và tốn lượt).
+`node --test test/*.test.js`, `node test/e2e.js` và `node test/e2e-update.js` (cần Playwright; `REAL=1` gọi Gemini thật và tốn lượt).

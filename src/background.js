@@ -1,4 +1,4 @@
-importScripts('tiling.js', 'series.js', 'bubble.js', 'gemini.js', 'cache.js', 'pipeline.js');
+importScripts('tiling.js', 'series.js', 'bubble.js', 'gemini.js', 'cache.js', 'pipeline.js', 'updater.js');
 
 // Trang web và phần chạy trong trang không đọc được bộ nhớ chứa key.
 chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
@@ -87,10 +87,23 @@ const handlers = {
   clearCache: async () => { await MT.cache.clear(); return {}; },
 };
 
-let active = 0, beat;
+// Kiểm tra bản mới mỗi 6 giờ và khi mở trình duyệt. Không cài khi đang dịch dở, vì cài xong extension phải khởi động lại.
+let active = 0, beat, lastUse = 0;
+const autoUpdate = async () => {
+  try {
+    const update = await MT.check();
+    if (!update || active || Date.now() - lastUse < 10 * 60000) return;
+    if ((await MT.install(update)) === 'done') chrome.runtime.reload();
+  } catch { /* mất mạng hoặc Chrome không cho ghi: giữ dấu "Mới", lần sau thử lại */ }
+};
+chrome.runtime.onStartup.addListener(autoUpdate);
+chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'update') autoUpdate(); });
+chrome.alarms.get('update').then((a) => a || chrome.alarms.create('update', { delayInMinutes: 1, periodInMinutes: 360 }));
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const fn = Object.hasOwn(handlers, msg?.type) && handlers[msg.type];
   if (!fn) return false;
+  if (msg.type === 'translate') lastUse = Date.now();
   // Giữ phần nền không bị trình duyệt tắt giữa chừng khi đang chờ AI.
   if (active++ === 0) beat = setInterval(() => chrome.runtime.getPlatformInfo(), 20000);
   fn(msg, sender).then(
