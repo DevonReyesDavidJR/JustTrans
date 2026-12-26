@@ -59,7 +59,7 @@
     const good = loaded.flatMap((v, i) => (v ? [{ ...v, img: i }] : []));
     if (!good.length) return { regions: [], failed };
 
-    const key = await hex(new TextEncoder().encode(JSON.stringify([2, notes, loaded.map((v) => v?.hash)])));
+    const key = await hex(new TextEncoder().encode(JSON.stringify([4, notes, loaded.map((v) => v?.hash)])));
     const hit = await cache.get(key);
     if (hit) return { regions: hit, failed, cached: true };
 
@@ -116,10 +116,16 @@
       const x1 = Math.min(width, b.x + b.w + mx), y1 = Math.min(y, b.y + b.h + my);
       const [c, g] = draw(spans, width, x0, y0, x1 - x0, y1 - y0);
       const r = MT.refine(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { x: b.x - x0, y: b.y - y0, w: b.w, h: b.h }, b.c,
-        unique.filter((o) => o !== b).map((o) => ({ x: o.x - x0, y: o.y - y0, w: o.w, h: o.h })));
+        unique.filter((o) => o !== b).map((o) => ({ x: o.x - x0, y: o.y - y0, w: o.w, h: o.h })), b.src.replace(/\s/g, '').length);
       const at = { ...r.box, x: r.box.x + x0, y: r.box.y + y0 };
       const pos = MT.toImageRegion(at, spans, width);
-      if (pos) regions.push({ ...pos, src: b.src, vi: b.vi, bg: r.bg, bg2: r.bg2, dir: r.dir, fg: r.fg, solid: r.solid });
+      let patch;
+      if (r.patch) {
+        const p = new OffscreenCanvas(r.patch.w, r.patch.h);
+        p.getContext('2d').putImageData(new ImageData(r.patch.data, r.patch.w, r.patch.h), 0, 0);
+        patch = 'data:image/webp;base64,' + (await base64(await p.convertToBlob({ type: 'image/webp', quality: 0.85 })));
+      }
+      if (pos) regions.push({ ...pos, patch, src: b.src, vi: b.vi, bg: r.bg, bg2: r.bg2, dir: r.dir, fg: r.fg, solid: r.solid });
     }
     for (const s of spans) s.bitmap.close();
     if (!failed.length) await cache.set(key, regions);

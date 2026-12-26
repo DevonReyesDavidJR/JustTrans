@@ -11,16 +11,16 @@
     return best;
   };
 
-  // Các mảng màu chữ liền nhau: {l, t, r, b, n}.
+  // Các mảng màu chữ liền nhau: {id, l, t, r, b, n}; label ghi mỗi điểm ảnh thuộc mảng nào.
   const blobs = (mask, W, H) => {
-    const out = [], stack = [];
+    const out = [], stack = [], label = new Int32Array(W * H);
     for (let s = 0; s < mask.length; s++) {
       if (!mask[s]) continue;
-      const c = { l: W, t: H, r: 0, b: 0, n: 0 };
+      const c = { id: out.length + 1, l: W, t: H, r: 0, b: 0, n: 0 };
       mask[s] = 0; stack.push(s);
       while (stack.length) {
         const i = stack.pop(), x = i % W, y = (i - x) / W;
-        c.n++;
+        c.n++; label[i] = c.id;
         if (x < c.l) c.l = x; if (x > c.r) c.r = x; if (y < c.t) c.t = y; if (y > c.b) c.b = y;
         for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
           const X = x + dx, Y = y + dy;
@@ -29,12 +29,58 @@
       }
       out.push(c);
     }
-    return out;
+    return { list: out, label };
+  };
+
+  // Nới vùng xóa ra k điểm ảnh về mọi phía.
+  const dilate = (mask, w, h, k) => {
+    let src = mask;
+    for (const [n, m, a, b] of [[h, w, w, 1], [w, h, 1, w]]) {
+      const out = new Uint8Array(w * h);
+      for (let i = 0; i < n; i++) {
+        let last = -1e9;
+        for (let j = 0; j < m; j++) { if (src[i * a + j * b]) last = j; if (j - last <= k) out[i * a + j * b] = 1; }
+        last = 1e9;
+        for (let j = m - 1; j >= 0; j--) { if (src[i * a + j * b]) last = j; if (last - j <= k) out[i * a + j * b] = 1; }
+      }
+      src = out;
+    }
+    return src;
+  };
+
+  // Vá nền: lấp vùng xóa bằng màu xung quanh, từ mép vào giữa, rồi làm mịn.
+  const heal = (rgb, hole, w, h) => {
+    const todo = Uint8Array.from(hole);
+    const near4 = (i) => { const x = i % w, o = []; if (x) o.push(i - 1); if (x < w - 1) o.push(i + 1); if (i >= w) o.push(i - w); if (i < w * (h - 1)) o.push(i + w); return o; };
+    let layer = [];
+    for (let i = 0; i < todo.length; i++) if (todo[i] && near4(i).some((j) => !todo[j])) layer.push(i);
+    const order = [];
+    while (layer.length) {
+      const next = new Set();
+      for (const i of layer) {
+        const x = i % w, y = (i - x) / w, s = [0, 0, 0];
+        let n = 0;
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+          const X = x + dx, Y = y + dy, j = Y * w + X;
+          if (X < 0 || Y < 0 || X >= w || Y >= h || todo[j]) continue;
+          n++; for (let c = 0; c < 3; c++) s[c] += rgb[j * 3 + c];
+        }
+        if (n) for (let c = 0; c < 3; c++) rgb[i * 3 + c] = s[c] / n;
+      }
+      for (const i of layer) { todo[i] = 0; order.push(i); }
+      for (const i of layer) for (const j of near4(i)) if (todo[j]) next.add(j);
+      layer = [...next];
+    }
+    for (let k = 0; k < 24; k++) for (const i of k % 2 ? order : [...order].reverse()) {
+      const o = near4(i);
+      for (let c = 0; c < 3; c++) rgb[i * 3 + c] = o.reduce((s, j) => s + rgb[j * 3 + c], 0) / o.length;
+    }
   };
 
   // data: điểm ảnh RGBA rộng W cao H; box {x,y,w,h} tính bằng điểm ảnh trong vùng đó;
-  // hint: màu chữ do AI đoán; avoid: ô chữ của các câu khác, không được lấn sang.
-  MT.refine = (data, W, H, box, hint = null, avoid = []) => {
+  // hint: màu chữ do AI đoán; avoid: ô chữ của các câu khác, không được lấn sang; chars: số ký tự, để ước lượng cỡ chữ.
+  // Chữ trên nền trơn: trả về ô che. Chữ trên tranh: trả thêm patch, ảnh trong suốt chỉ vá đúng chỗ có nét chữ.
+  MT.refine = (data, W, H, box, hint = null, avoid = [], chars = 0) => {
     let l = Math.max(0, Math.round(box.x)), t = Math.max(0, Math.round(box.y));
     let r = Math.min(W - 1, Math.round(box.x + box.w)), b = Math.min(H - 1, Math.round(box.y + box.h));
     const px = (x, y) => { const i = (y * W + x) * 4; return [data[i], data[i + 1], data[i + 2]]; };
@@ -49,11 +95,43 @@
       return bins;
     };
 
-    /* Màu chữ: lấy màu thật trong ảnh gần với màu AI đoán nhất; không có thì lấy màu khác hẳn nền. */
-    const around = histogram(8), area = (r - l + 1) * (b - t + 1);
-    const main = mean(mode(around, () => true) || [255, 255, 255, 1]);
-    let ink = hint && mode(around, (c) => dist(c, hint) < 130);
-    if (!ink || ink[3] < area * 0.015) ink = mode(around, (c) => dist(c, main) > 150);
+    const est = chars ? Math.sqrt((box.w * box.h) / chars) : 0;
+    const area = (r - l + 1) * (b - t + 1);
+    const main = mean(mode(histogram(8), () => true) || [255, 255, 255, 1]);
+
+    /* Màu chữ: chấm điểm từng màu có trong ô. Chữ là nhiều mảng nhỏ nằm trọn trong ô; nền, tóc, viền khung thì tràn ra ngoài.
+       Màu AI đoán chỉ là điểm cộng, vì AI hay nhầm sang màu viền hoặc màu nền. */
+    const pickInk = () => {
+      const m = Math.max(10, Math.round(Math.min(box.h, 60) * 0.5));
+      const x0 = Math.max(0, l - m), y0 = Math.max(0, t - m), w = Math.min(W - 1, r + m) - x0 + 1, h = Math.min(H - 1, b + m) - y0 + 1;
+      const bins = [...histogram(m).values()].filter((e) => e[3] > area * 0.006).sort((p, q) => q[3] - p[3]);
+      const colors = [];
+      for (const e of bins) { const c = mean(e); if (colors.length < 9 && !colors.some((o) => dist(o, c) < 70)) colors.push(c); }
+      const limit = Math.max(14, est ? est * 2.2 : box.h * 1.1);
+      let best = null;
+      for (const c of colors) {
+        const mask = new Uint8Array(w * h);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (dist(px(x + x0, y + y0), c) < 100) mask[y * w + x] = 1;
+        // Rìa nhòe của nét chữ chỉ dày 1 điểm ảnh; nét chữ thật thì chứa được ô 2x2.
+        let thick = 0, count = 0;
+        for (let y = 0; y < h - 1; y++) for (let x = 0; x < w - 1; x++) { const i = y * w + x; if (mask[i]) { count++; if (mask[i + 1] && mask[i + w] && mask[i + w + 1]) thick++; } }
+        let small = 0, big = 0, L = w, R = 0, T = h, B = 0;
+        for (const o of blobs(mask, w, h).list) {
+          const cx = (o.l + o.r) / 2 + x0, cy = (o.t + o.b) / 2 + y0, edge = !o.l || !o.t || o.r === w - 1 || o.b === h - 1;
+          if (edge || o.b - o.t > limit || o.r - o.l > limit * 2.5) { big += o.n; continue; }
+          if (cx < l - 4 || cx > r + 4 || cy < t - 4 || cy > b + 4 || o.n < 5) continue;
+          small += o.n;
+          L = Math.min(L, o.l); R = Math.max(R, o.r); T = Math.min(T, o.t); B = Math.max(B, o.b);
+        }
+        if (!small) continue;
+        const spread = Math.min(1, (R - L) / (r - l + 1)) * Math.min(1, (B - T) / (b - t + 1));
+        const score = (small / (small + big)) ** 2 * (thick / count) * spread * Math.min(1, small / (area * 0.12)) * (1 + (hint ? 1.2 * Math.max(0, 1 - dist(c, hint) / 220) : 0));
+        if (!best || score > best.score) best = { c, score };
+      }
+      return best && best.score > 0.02 ? best.c : null;
+    };
+    let ink = pickInk();
+    if (!ink) { const e = (hint && mode(histogram(12), (c) => dist(c, hint) < 130)) || mode(histogram(8), (c) => dist(c, main) > 150); ink = e && mean(e); }
     // Nét mảnh bị nhòe vào nền: lấy phần đậm nhất của nét làm màu chữ.
     const pure = (c) => {
       if (dist(c, main) <= 150) return c;
@@ -63,51 +141,68 @@
       const top = near.slice(0, Math.max(1, Math.ceil(near.length * 0.3)));
       return [0, 1, 2].map((k) => Math.round(top.reduce((s, p) => s + p[k], 0) / top.length));
     };
-    let fg = ink ? pure(mean(ink)) : (main[0] + main[1] + main[2] > 380 ? [17, 17, 17] : [255, 255, 255]);
+    let fg = ink ? pure(ink) : (main[0] + main[1] + main[2] > 380 ? [17, 17, 17] : [255, 255, 255]);
 
     /* Chữ có viền: nếu màu vừa chọn bao kín một màu khác thì đó là viền, còn màu bên trong mới là màu chữ. */
-    {
-      const inner = new Map(), m = 6;
+    const insideOf = (rim) => {
+      const m = Math.max(10, Math.round(Math.min(box.h, 60) * 0.7)), inner = new Map(), outer = new Map(); // đủ rộng để không cắt ngang chữ khi AI khoanh lệch
       const x0 = Math.max(0, l - m), y0 = Math.max(0, t - m), w = Math.min(W - 1, r + m) - x0 + 1, h = Math.min(H - 1, b + m) - y0 + 1;
-      // 1 = màu vừa chọn; loang từ mép vào, chỗ nào không loang tới được thì nằm kín bên trong.
+      // 1 = viền; loang từ mép vào thành 2; chỗ nào không loang tới được thì nằm kín bên trong.
       const kind = new Uint8Array(w * h), stack = [];
-      let edge = 0;
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (dist(px(x + x0, y + y0), fg) < 200) { kind[y * w + x] = 1; edge++; }
+      const add = (bins, p) => {
+        const k = ((p[0] >> 5) << 6) | ((p[1] >> 5) << 3) | (p[2] >> 5), e = bins.get(k) || [0, 0, 0, 0];
+        e[0] += p[0]; e[1] += p[1]; e[2] += p[2]; e[3]++;
+        bins.set(k, e);
+      };
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (dist(px(x + x0, y + y0), fg) < rim) kind[y * w + x] = 1;
       const visit = (x, y) => { if (x >= 0 && y >= 0 && x < w && y < h && !kind[y * w + x]) { kind[y * w + x] = 2; stack.push(x, y); } };
       for (let x = 0; x < w; x++) { visit(x, 0); visit(x, h - 1); }
       for (let y = 0; y < h; y++) { visit(0, y); visit(w - 1, y); }
       while (stack.length) { const y = stack.pop(), x = stack.pop(); visit(x + 1, y); visit(x - 1, y); visit(x, y + 1); visit(x, y - 1); }
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        if (kind[y * w + x]) continue;
-        const p = px(x + x0, y + y0);
-        if (dist(p, main) < 100) continue;
-        const k = ((p[0] >> 5) << 6) | ((p[1] >> 5) << 3) | (p[2] >> 5), e = inner.get(k) || [0, 0, 0, 0];
-        e[0] += p[0]; e[1] += p[1]; e[2] += p[2]; e[3]++;
-        inner.set(k, e);
-      }
-      const fill = mode(inner, () => true);
-      if (fill && fill[3] > edge * 0.35) fg = mean(fill);
-    }
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (kind[y * w + x] !== 1) add(kind[y * w + x] ? outer : inner, px(x + x0, y + y0));
+      // Lỗ trống trong chữ (ㅇ, ㅁ, O) cũng nằm kín nhưng bên ngoài còn nhiều màu đó hơn: đó là nền, không phải chữ.
+      const outside = (c) => { let n = 0; for (const e of outer.values()) if (dist(mean(e), c) < 80) n += e[3]; return n; };
+      let fill = null;
+      for (const e of inner.values()) if (e[3] > area * 0.05 && (!fill || e[3] > fill[3]) && dist(mean(e), fg) > 200 && outside(mean(e)) < e[3] * 0.5) fill = e;
+      return fill && mean(fill);
+    };
+    fg = insideOf(110) || insideOf(200) || fg;
 
     /* Gom nét chữ: bắt đầu từ các nét trong ô, lan ra các nét cùng màu nằm sát bên. Viền bong bóng quá lớn nên bị loại. */
     const mask = new Uint8Array(W * H);
     for (let i = 0; i < mask.length; i++) mask[i] = Math.abs(data[i * 4] - fg[0]) + Math.abs(data[i * 4 + 1] - fg[1]) + Math.abs(data[i * 4 + 2] - fg[2]) < 130 ? 1 : 0;
-    const all = blobs(mask, W, H).filter((c) => c.n >= 4);
+    const inkMask = Uint8Array.from(mask), { list, label } = blobs(mask, W, H);
+    const all = list.filter((c) => c.n >= 4), start = { l, t, r, b }, picked = new Set();
     const inBox = (c) => c.l <= r && c.r >= l && c.t <= b && c.b >= t;
     const core = all.filter((c) => inBox(c) && c.b - c.t < box.h * 1.3 && c.r - c.l < box.w * 1.2).map((c) => c.b - c.t + 1).sort((x, y) => x - y);
-    const lineH = Math.max(12, core[Math.floor(core.length * 0.85)] || Math.min(box.h, 40));
+    // Nét tóc, nếp áo cùng màu có thể lọt vào ô, nên chặn trên bằng cỡ chữ suy từ số ký tự.
+    // Chữ phát sáng bị vỡ thành mảnh nhỏ, nên cũng chặn dưới.
+    const lineH = Math.max(12, Math.min(est * 1.6 || Infinity, box.h, Math.max(est * 0.95, core[Math.floor(core.length * 0.85)] || Math.min(box.h, 40))));
     const others = avoid.filter((a) => MT.overlap(a, box) < 0.5);
     let left = all.filter((c) => c.b - c.t < lineH * 1.8 && c.r - c.l < Math.max(lineH * 4, 60)
       && c.l > 0 && c.t > 0 && c.r < W - 1 && c.b < H - 1
       && !others.some((a) => (c.l + c.r) / 2 >= a.x && (c.l + c.r) / 2 <= a.x + a.w && (c.t + c.b) / 2 >= a.y && (c.t + c.b) / 2 <= a.y + a.h));
     const gx = lineH * 0.7, gy = lineH * 0.6;
+    // AI thường khoanh hụt không quá một dòng hoặc hai ký tự; xa hơn thế là nét vẽ của tranh.
+    const reachX = lineH * 2.6, reachY = lineH * 1.8;
+    left = left.filter((c) => c.l > start.l - reachX && c.r < start.r + reachX && c.t > start.t - reachY && c.b < start.b + reachY);
     for (let more = true; more;) {
       more = false;
       left = left.filter((c) => {
         if (c.l > r + gx || c.r < l - gx || c.t > b + gy || c.b < t - gy) return true;
         if (c.l < l || c.r > r || c.t < t || c.b > b) { l = Math.min(l, c.l); r = Math.max(r, c.r); t = Math.min(t, c.t); b = Math.max(b, c.b); more = true; }
+        picked.add(c.id);
         return false;
       });
+    }
+
+    // Bỏ phần thừa của ô AI khoanh: thu từng mép vào tới nét chữ đầu tiên.
+    if (picked.size) {
+      const has = (x0, x1, y0, y1) => { for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (inkMask[y * W + x]) return true; return false; };
+      while (t < b && !has(l, r, t, t)) t++;
+      while (b > t && !has(l, r, b, b)) b--;
+      while (l < r && !has(l, l, t, b)) l++;
+      while (r > l && !has(r, r, t, b)) r--;
     }
 
     /* Nền: một màu, hoặc chuyển màu theo chiều dọc hay ngang. Không khớp thì là chữ nằm trên tranh. */
@@ -134,7 +229,7 @@
     for (const m of tries) if (m.err < pick.err * 0.8 - 1) pick = m;
     const solid = pick.hit > 0.86;
 
-    const pad = Math.round(3 + lineH * 0.15);
+    const pad = Math.round(4 + lineH * 0.18);
     if (solid) {
       const clean = (s, p) => {
         const from = flat(s) ? l : t, to = flat(s) ? r : b, n = to - from + 1;
@@ -163,11 +258,44 @@
           grown[s]++; open[s]--; more = true;
         }
       }
-    } else {
-      l = Math.max(0, l - pad); t = Math.max(0, t - pad); r = Math.min(W - 1, r + pad); b = Math.min(H - 1, b + pad);
+    }
+    let patch;
+    // Chỉ nền phẳng một màu mới tô cả ô; nền chuyển màu hay tranh thì vá từng nét cho liền mạch.
+    if (!solid || pick.bg2 || pick.err > 10) {
+      const soft = 6, m = solid ? 0 : pad + 4 + soft;
+      l = Math.max(0, l - m); t = Math.max(0, t - m); r = Math.min(W - 1, r + m); b = Math.min(H - 1, b + m);
+      const w = r - l + 1, h = b - t + 1, rgb = new Float32Array(w * h * 3);
+      let hole = new Uint8Array(w * h), n = 0;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const i = (y + t) * W + x + l, k = y * w + x;
+        for (let c = 0; c < 3; c++) rgb[k * 3 + c] = data[i * 4 + c];
+        // Nét chữ dính liền với nét vẽ cùng màu: vẫn xóa phần nằm trong ô AI khoanh.
+        const inStart = x + l >= start.l && x + l <= start.r && y + t >= start.t && y + t <= start.b;
+        if (picked.has(label[i]) || (inStart && inkMask[i])) { hole[k] = 1; n++; }
+      }
+      // Không nhận ra nét chữ nào: đành che đúng ô AI khoanh.
+      if (n < box.w * box.h * 0.03) for (let y = Math.max(t, start.t); y <= Math.min(b, start.b); y++) for (let x = Math.max(l, start.l); x <= Math.min(r, start.r); x++) hole[(y - t) * w + x - l] = 1;
+      hole = dilate(hole, w, h, pad);
+      // Phần nhòe của nét chữ nằm sát vùng xóa cũng phải đi theo.
+      const rim = dilate(hole, w, h, 3);
+      for (let k = 0; k < hole.length; k++) if (rim[k] && dist([rgb[k * 3], rgb[k * 3 + 1], rgb[k * 3 + 2]], fg) < 220 && !(label[(((k / w) | 0) + t) * W + (k % w) + l] && !picked.has(label[(((k / w) | 0) + t) * W + (k % w) + l]))) hole[k] = 1;
+      // Mép chỗ vá mờ dần ra ngoài để không thấy ranh giới; phần có nét chữ vẫn che hoàn toàn.
+      const alpha = new Uint8Array(w * h);
+      let wide = hole;
+      for (let k = 0; k < hole.length; k++) if (hole[k]) alpha[k] = 255;
+      for (let step = 1; step <= soft; step++) {
+        wide = dilate(wide, w, h, 1);
+        const a = Math.round(255 * (0.5 + 0.5 * Math.cos((Math.PI * step) / (soft + 1))));
+        for (let k = 0; k < wide.length; k++) if (wide[k] && !alpha[k]) alpha[k] = a;
+      }
+      heal(rgb, wide, w, h);
+      const px4 = new Uint8ClampedArray(w * h * 4);
+      for (let k = 0; k < hole.length; k++) if (alpha[k]) { px4[k * 4] = rgb[k * 3]; px4[k * 4 + 1] = rgb[k * 3 + 1]; px4[k * 4 + 2] = rgb[k * 3 + 2]; px4[k * 4 + 3] = alpha[k]; }
+      patch = { w, h, data: px4 };
     }
     const out = { box: { x: l, y: t, w: r - l + 1, h: b - t + 1 }, bg: pick.bg.map(Math.round), fg, solid };
     if (solid && pick.bg2 && dist(pick.bg, pick.bg2) > 20) Object.assign(out, { bg2: pick.bg2.map(Math.round), dir: pick.dir });
+    if (patch) out.patch = patch;
     return out;
   };
 })();

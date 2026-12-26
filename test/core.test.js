@@ -117,3 +117,32 @@ test('chữ trắng viền đen: lấy màu trắng dù AI đoán màu viền; c
   assert.deepEqual(draw([255, 255, 255], [17, 17, 17]), [255, 255, 255]);
   assert.deepEqual(draw([17, 17, 17], [17, 17, 17]), [17, 17, 17]);
 });
+test('chữ trên tranh: chỉ vá quanh nét chữ, không che tranh, không lan sang tóc cùng màu', () => {
+  const W = 500, H = 400, d = new Uint8ClampedArray(W * H * 4), bg = (x, y) => [200 + (x % 50), 170 + (y % 60), 150];
+  const text = (x, y) => y >= 60 && y < 90 && x >= 60 && x < 180 && x % 30 < 20 && (x % 30 < 6 || y % 30 < 6);
+  const hair = (x, y) => y > 110 && x % 9 < 3; // nhiều sợi tóc sát ngay dưới chữ
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) d.set([...(text(x, y) || hair(x, y) ? [20, 18, 18] : bg(x, y)), 255], (y * W + x) * 4);
+  const r = MT.refine(d, W, H, { x: 58, y: 58, w: 124, h: 34 }, [0, 0, 0], [], 4);
+  assert.ok(r.box.h < 90 && r.box.w < 180, JSON.stringify(r.box));
+  assert.ok(r.patch);
+  {
+    const { w, h, data } = r.patch;
+    let on = 0;
+    for (let k = 0; k < w * h; k++) {
+      const x = (k % w) + r.box.x, y = ((k / w) | 0) + r.box.y;
+      if (data[k * 4 + 3] && data[k * 4 + 3] < 255) { assert.ok(y < 118 && !text(x, y)); continue; }
+      if (data[k * 4 + 3]) { on++; assert.ok(y < 112, 'lan xuống tóc'); assert.ok(data[k * 4] > 120, 'còn vết chữ'); }
+      else assert.ok(!text(x, y), 'chưa xóa hết chữ');
+    }
+    assert.ok(on > 0);
+  }
+});
+test('chữ hồng viền trắng trên nền kem: vẫn là màu hồng khi AI đoán màu trắng hoặc màu nền', () => {
+  const W = 320, H = 140, d = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const gx = (x - 60) % 36, row = y >= 50 && y < 86 && x >= 60 && x < 240;
+    const c = row && gx >= 4 && gx < 16 && y >= 54 && y < 82 ? [224, 36, 94] : row && gx < 20 ? [255, 255, 255] : [226, 216, 200];
+    d.set([...c, 255], (y * W + x) * 4);
+  }
+  for (const hint of [null, [255, 255, 255], [226, 216, 200], [224, 36, 94]]) assert.deepEqual(MT.refine(d, W, H, { x: 58, y: 48, w: 184, h: 40 }, hint, [], 5).fg, [224, 36, 94], String(hint));
+});
