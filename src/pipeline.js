@@ -1,7 +1,7 @@
 // Từ danh sách ảnh tới danh sách ô chữ đã dịch.
 (() => {
   const MT = (globalThis.MT ||= {});
-  const MAX_W = 1000, PER_REQUEST = 4, EDGE = 400, S = 4;
+  const MAX_W = 1000, PER_REQUEST = 5, EDGE = 400, S = 4;
 
   const hex = async (buf) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].map((b) => b.toString(16).padStart(2, '0')).join('');
   const base64 = (blob) => blob.arrayBuffer().then((b) => {
@@ -52,14 +52,15 @@
     return flags;
   };
 
+  // onRegions: nhận từng ô chữ ngay khi AI đọc xong; kết quả trả về mới là bản đầy đủ.
   // images: [{url} | {dataUrl}]; prev/next: ảnh liền kề, chỉ tải khi mép nhóm cắt ngang tranh.
-  MT.translateBatch = async ({ images, prev, next, notes = '', rev = 0, context, download, ask, cache }) => {
+  MT.translateBatch = async ({ images, prev, next, notes = '', rev = 0, context, download, ask, cache, onRegions }) => {
     const loaded = await Promise.all(images.map((s) => load(s, download)));
     const failed = loaded.flatMap((v, i) => (v ? [] : [i]));
     const good = loaded.flatMap((v, i) => (v ? [{ ...v, img: i }] : []));
     if (!good.length) return { regions: [], failed };
 
-    const key = await hex(new TextEncoder().encode(JSON.stringify([7, notes, rev, loaded.map((v) => v?.hash)])));
+    const key = await hex(new TextEncoder().encode(JSON.stringify([8, notes, rev, loaded.map((v) => v?.hash)])));
     const hit = await cache.get(key);
     if (hit) return { regions: hit, failed, cached: true };
 
@@ -93,43 +94,70 @@
       for (let v = t.y0; v < t.y1; v += S) if (!uniform(v)) return true;
       return false; // đoạn trống trơn, không cần gửi
     });
-    const chunks = [];
-    for (let i = 0; i < tiles.length; i += PER_REQUEST) chunks.push(tiles.slice(i, i + PER_REQUEST));
-    const boxes = [];
-    for (const chunk of chunks) {
-      const data = await Promise.all(chunk.map(async (t) => {
-        const [c] = draw(spans, width, 0, t.y0, width, t.y1 - t.y0);
-        return base64(await c.convertToBlob({ type: 'image/jpeg', quality: 0.88 }));
-      }));
-      for (const b of await ask({ tiles: data, notes, context })) {
-        const t = chunk[b.i], h = t.y1 - t.y0;
-        boxes.push({ x: b.x * width, y: t.y0 + b.y * h, w: b.w * width, h: b.h * h, c: b.c, src: b.src, vi: b.vi });
-      }
-    }
+    const count = Math.ceil(tiles.length / PER_REQUEST), chunks = [];
+    for (let i = 0; i < count; i++) chunks.push(tiles.slice(Math.round((i * tiles.length) / count), Math.round(((i + 1) * tiles.length) / count)));
 
-    const regions = [];
-    const unique = MT.dedupe(boxes);
-    for (const b of unique) {
-      if (!MT.toImageRegion(b, spans, width)) continue; // thuộc về nhóm bên cạnh
+    const cropOf = (b) => {
       const mx = Math.max(80, b.w * 0.4) + 40, my = Math.max(100, b.h) + 40;
       const x0 = Math.max(0, b.x - mx), y0 = Math.max(0, b.y - my);
-      const x1 = Math.min(width, b.x + b.w + mx), y1 = Math.min(y, b.y + b.h + my);
-      const [c, g] = draw(spans, width, x0, y0, x1 - x0, y1 - y0);
+      return { x: x0, y: y0, w: Math.min(width, b.x + b.w + mx) - x0, h: Math.min(y, b.y + b.h + my) - y0 };
+    };
+    // Xóa nét chữ gốc của một câu và tính chỗ đặt câu dịch. Chỉ làm lại khi sau đó có thêm câu khác nằm sát bên.
+    const made = new Map();
+    const toRegion = (b, all) => {
+      const crop = cropOf(b), old = made.get(b);
+      const near = all.filter((o) => o !== b && MT.overlap(o, crop) > 0);
+      if (!old || near.length !== old.near.length || near.some((o) => !old.near.includes(o))) made.set(b, { near, region: build(b, near, crop) });
+      return made.get(b).region;
+    };
+    const build = async (b, near, { x: x0, y: y0, w, h }) => {
+      if (!MT.toImageRegion(b, spans, width)) return null; // thuộc về nhóm bên cạnh
+      const [c, g] = draw(spans, width, x0, y0, w, h);
       const r = MT.refine(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { x: b.x - x0, y: b.y - y0, w: b.w, h: b.h }, b.c,
-        unique.filter((o) => o !== b).map((o) => ({ x: o.x - x0, y: o.y - y0, w: o.w, h: o.h })), b.src.replace(/\s/g, '').length);
-      const at = { ...r.box, x: r.box.x + x0, y: r.box.y + y0 };
-      const pos = MT.toImageRegion(at, spans, width);
-      let patch;
-      {
-        const p = new OffscreenCanvas(r.patch.w, r.patch.h);
-        p.getContext('2d').putImageData(new ImageData(r.patch.data, r.patch.w, r.patch.h), 0, 0);
-        patch = 'data:image/webp;base64,' + (await base64(await p.convertToBlob({ type: 'image/webp', quality: 0.85 })));
-      }
-      if (pos) {
-        const ky = pos.h / r.box.h, dx = r.patch.x - r.box.x, dy = r.patch.y - r.box.y;
-        regions.push({ ...pos, patch, at: { x: pos.x + dx / width, y: pos.y + dy * ky, w: r.patch.w / width, h: r.patch.h * ky }, size: r.size / width, src: b.src, vi: b.vi, bg: r.bg, bg2: r.bg2, dir: r.dir, fg: r.fg, solid: r.solid });
-      }
-    }
+        near.map((o) => ({ x: o.x - x0, y: o.y - y0, w: o.w, h: o.h })), b.src.replace(/\s/g, '').length);
+      const pos = MT.toImageRegion({ ...r.box, x: r.box.x + x0, y: r.box.y + y0 }, spans, width);
+      if (!pos) return null;
+      const p = new OffscreenCanvas(r.patch.w, r.patch.h);
+      p.getContext('2d').putImageData(new ImageData(r.patch.data, r.patch.w, r.patch.h), 0, 0);
+      const patch = 'data:image/webp;base64,' + (await base64(await p.convertToBlob({ type: 'image/webp', quality: 0.85 })));
+      const ky = pos.h / r.box.h, dx = r.patch.x - r.box.x, dy = r.patch.y - r.box.y;
+      return { ...pos, patch, at: { x: pos.x + dx / width, y: pos.y + dy * ky, w: r.patch.w / width, h: r.patch.h * ky }, size: r.size / width, src: b.src, vi: b.vi, bg: r.bg, bg2: r.bg2, dir: r.dir, fg: r.fg, solid: r.solid };
+    };
+    const toRegions = async (list, all) => {
+      const out = [];
+      for (const b of list) { const r = await toRegion(b, all); if (r) out.push(r); }
+      return out;
+    };
+
+    const parts = await Promise.all(chunks.map(async (chunk) => {
+      const data = await Promise.all(chunk.map(async (t) => {
+        const [c] = draw(spans, width, 0, t.y0, width, t.y1 - t.y0);
+        return base64(await c.convertToBlob({ type: 'image/jpeg', quality: 0.8 }));
+      }));
+      const place = (b) => {
+        const t = chunk[b.i], h = t.y1 - t.y0;
+        return { x: b.x * width, y: t.y0 + b.y * h, w: b.w * width, h: b.h * h, c: b.c, src: b.src, vi: b.vi };
+      };
+      const placed = new Map(), key = (b) => JSON.stringify(b);
+      const once = (b) => { const k = key(b); if (!placed.has(k)) placed.set(k, place(b)); return placed.get(k); };
+
+      // Câu vừa về là vẽ ngay. Câu chạm vào phần gối giữa hai đoạn có thể bị cắt cụt nên để lại cho bản đầy đủ.
+      const seen = [];
+      let queue = Promise.resolve();
+      const onBox = (raw) => {
+        const b = once(raw), own = chunk[raw.i];
+        if (seen.some((o) => MT.overlap(o, b) > 0.5)) return;
+        seen.push(b);
+        if (tiles.some((t) => t !== own && t.y0 < b.y + b.h && t.y1 > b.y)) return;
+        queue = queue.then(async () => { const r = await toRegion(b, seen); if (r) onRegions([r]); }).catch(() => {});
+      };
+      const boxes = await ask({ tiles: data, notes, context, onBox: onRegions && onBox });
+      await queue;
+      return boxes.map(once);
+    }));
+
+    const unique = MT.dedupe(parts.flat());
+    const regions = await toRegions(unique, unique);
     for (const s of spans) s.bitmap.close();
     if (!failed.length) await cache.set(key, regions);
     return { regions, failed };

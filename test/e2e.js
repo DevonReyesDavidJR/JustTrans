@@ -80,7 +80,15 @@ const fakeAI = () => {
       flush(); i++;
     }
     await new Promise((r) => setTimeout(r, 300));
-    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ items: out, ...(study && { profile: { genre: 'võ hiệp', setting: 'GIANGHO9', tone: 'ta/ngươi', characters: 'A' } }) }) }] } }] }));
+    // Trả về theo luồng như Gemini: hồ sơ trước, rồi từng câu cách nhau self.gap mili giây.
+    const say = (text) => new TextEncoder().encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] })}\r\n\r\n`);
+    const gap = self.gap || 0;
+    return new Response(new ReadableStream({ async start(c) {
+      c.enqueue(say(study ? '{"profile":' + JSON.stringify({ genre: 'võ hiệp', setting: 'GIANGHO9', tone: 'ta/ngươi', characters: 'A' }) + ',"items":[' : '{"items":['));
+      for (const [k, o] of out.entries()) { if (gap) await new Promise((r) => setTimeout(r, gap)); c.enqueue(say((k ? ',' : '') + JSON.stringify(o))); }
+      if (gap) await new Promise((r) => setTimeout(r, gap));
+      c.enqueue(say(']}')); c.close();
+    } }));
   };
 };
 
@@ -140,7 +148,7 @@ const fakeAI = () => {
     const done = i.pages.filter((p) => p.done).length;
     assert.ok(done >= 7 && done <= 14, 'đã dịch ' + done);
     assert.ok(srv.hits.filter((h) => h.path.startsWith('/ref')).every((h) => h.allowed), 'thiếu Referer');
-    assert.ok(await sw.evaluate(() => self.calls.every((c) => c.tiles <= 4)));
+    assert.ok(await sw.evaluate(() => self.calls.every((c) => c.tiles <= 5)));
   });
   await step('bong bóng vắt qua hai ảnh chỉ có một ô chữ', async () => {
     const { pages } = await ask('info');
@@ -224,6 +232,17 @@ const fakeAI = () => {
     assert.ok(calls.slice(1).every((c) => c.text.includes('GIANGHO9') && c.at - calls[0].at >= 300));
     await page.evaluate(() => scrollTo(0, document.body.scrollHeight)); await until('cuối', (x) => x.pages.at(-1).done && !x.running);
     assert.equal(await sw.evaluate(() => self.calls.filter((c) => c.study).length <= 4), true);
+  });
+  await step('chữ hiện dần từng đoạn, không đợi cả lượt, và không bị trùng khi xong', async () => {
+    await sw.evaluate(async () => { self.gap = 700; await MT.cache.clear(); });
+    await page.goto(base + '/lazy/chapter-1'); await page.waitForTimeout(400); await start(page);
+    const x = await until('câu đầu', (i) => i.pages[0].regions.length > 0);
+    assert.ok(!x.pages[0].done && x.running > 0);
+    const early = x.pages[0].regions[0];
+    const y = await until('xong', (i) => i.pages.slice(0, 7).every((p) => p.done) && !i.running);
+    assert.deepEqual(y.pages[0].regions.map((r) => [r.x, r.y, r.vi]), [[early.x, early.y, early.vi]]);
+    assert.ok(y.pages.slice(0, 3).every((p) => p.regions.length === 1));
+    await sw.evaluate(() => { self.gap = 0; });
   });
   await step('cửa sổ extension và phần cài đặt', async () => {
     await page.goto(base + '/single/chapter-1');

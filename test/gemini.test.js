@@ -12,7 +12,10 @@ const run = async (replies, extra = {}) => {
     calls.push({ url, init });
     const r = replies.shift();
     if (r instanceof Error) throw r;
-    return { ok: r.status < 400, status: r.status, json: async () => r.body };
+    // Luồng SSE bị cắt ở chỗ bất kỳ, kể cả giữa một chữ có dấu.
+    const bytes = new TextEncoder().encode(`data: ${JSON.stringify(r.body)}\r\n\r\n`);
+    const body = new ReadableStream({ start(c) { for (let i = 0; i < bytes.length; i += 7) c.enqueue(bytes.slice(i, i + 7)); c.close(); } });
+    return { ok: r.status < 400, status: r.status, body, json: async () => r.body };
   };
   let full, err;
   try { full = await MT.translateTiles({ key: 'SECRET', tiles: ['x'], fetch, ...extra }); } catch (e) { err = e; }
@@ -79,4 +82,21 @@ test('lập hồ sơ thể loại, dùng lại ở lượt sau, ghi chú của n
 test('bỏ ô hỏng', async () => {
   const r = await run([ok([{ ...item, i: 5 }, { ...item, box: [1, 2] }, { ...item, vi: ' ' }, { ...item, box: [300, 1, 100, 2] }, null, item])]);
   assert.equal(r.out.length, 1);
+});
+test('luồng: báo từng câu và hồ sơ ngay khi đủ ngoặc, kể cả khi trong câu có dấu ngoặc hay dấu nháy', () => {
+  const profile = { genre: 'võ hiệp', setting: 'x', tone: 'ta/ngươi', characters: '}' };
+  const items = [{ ...item, vi: 'Đi "ngay"! }]{' }, { ...item, i: 1, vi: 'Ừ \\\\' }];
+  const log = [], read = MT.itemReader({ onItem: (x) => log.push(x), onProfile: (x) => log.push(x) });
+  const text = JSON.stringify({ profile, items }, null, 1), first = text.indexOf('"i": 1');
+  for (const ch of text.slice(0, first)) read(ch);
+  assert.deepEqual(log, [profile, items[0]]);
+  read(text.slice(first));
+  assert.deepEqual(log, [profile, ...items]);
+});
+test('mô hình vừa quá tải thì lượt sau gọi mô hình kia trước, hết thời gian chờ thì trở lại như cũ', async () => {
+  const busy = {};
+  await run([{ status: 503, body: {} }, ok([item])], { busy, now: () => 1000 });
+  assert.deepEqual((await run([ok([item])], { busy, now: () => 2000 })).models, [B]);
+  assert.deepEqual((await run([ok([item])], { busy, now: () => 60000 })).models, [A]);
+  assert.deepEqual((await run([{ status: 503, body: {} }, ok([item])], { busy, now: () => 2000 })).models, [B, A]);
 });

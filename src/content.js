@@ -4,8 +4,9 @@
   if (MT.page) return;
 
   const pages = new Map(); // phần tử ảnh -> trang
+  const MAX = 3; // số lượt dịch chạy cùng lúc
   let groups = [];
-  let on = false, showing = true, running = 0, limit = 2, pauseUntil = 0, slowUntil = 0;
+  let on = false, showing = true, running = 0, limit = MAX, pauseUntil = 0, slowUntil = 0;
   let fatal = null, dirty = true, groupSize = 0, epoch = 0, lastScroll = 0, capturing = false, lastShotKey = '';
 
   /* ---------- Giao diện ---------- */
@@ -87,7 +88,10 @@
     return weak ? `;text-shadow:0 0 .1em rgb(${c}),0 0 .16em rgb(${c}),0 0 .24em rgba(${c},.9),0 0 .4em rgba(${c},.7)` : '';
   };
 
+  // Ô đã vẽ thì dùng lại, để khi có thêm câu mới các câu đang đọc không nháy.
   const drawPage = (p) => {
+    const old = p.nodes || new Map();
+    p.nodes = new Map();
     p.view?.remove();
     p.view = document.createElement('div');
     p.view.className = 'page';
@@ -96,6 +100,8 @@
     const covers = document.createElement('div'), texts = document.createElement('div');
     p.view.append(covers, texts);
     for (const r of p.regions) {
+      const key = [r.x, r.y, r.w, r.h, r.vi, r.patch].join();
+      if (old.has(key)) { const n = old.get(key); p.nodes.set(key, n); covers.append(n[0]); texts.append(n[1]); continue; }
       const cover = document.createElement('div');
       cover.className = 'c';
       cover.style.cssText = `left:${r.at.x * 100}%;top:${r.at.y * 100}%;width:${r.at.w * 100}%;height:${r.at.h * 100}%;` + `background:url(${r.patch}) 0 0/100% 100% no-repeat`;
@@ -109,6 +115,7 @@
       b.style.cssText = `left:${x * 100}%;top:${r.y * 100}%;width:${w * 100}%;height:${r.h * 100}%;` + `color:rgb(${r.fg.join()})` + outline(r);
       covers.append(cover);
       texts.append(b);
+      p.nodes.set(key, [cover, b]);
     }
     if (p.error) {
       const b = document.createElement('button');
@@ -192,14 +199,29 @@
     } catch { return null; }
   };
 
+  const parts = new Map();
+  let jobs = 0;
   const runGroup = async (g) => {
     g.state = 'busy';
     running++;
-    const batch = [...g.pages];
+    const batch = [...g.pages], job = `${g.id}.${++jobs}`;
+    // Từng phần bản dịch tới trước khi cả lượt xong: vẽ ngay.
+    parts.set(job, (list) => {
+      if (g.state !== 'busy') return;
+      for (const [n, p] of batch.entries()) {
+        const add = list.filter((x) => x.img === n);
+        if (add.length && pages.get(p.el) === p) {
+          if (p.job !== job) { p.job = job; p.regions = []; } // phần còn sót của lần dịch lỗi trước đó
+          p.regions = [...p.regions, ...add].sort((a, b) => a.y - b.y);
+          drawPage(p);
+        }
+      }
+    });
     const i = groups.indexOf(g);
     const near = (p) => (p && /^https?:/.test(p.url) ? { url: p.url } : null);
     const images = await Promise.all(batch.map(async (p) => (/^https?:/.test(p.url) && !p.data ? { url: p.url } : { dataUrl: p.data || await fromPage(p.url) || 'x' })));
-    const r = await send({ type: 'translate', images, prev: near(groups[i - 1]?.pages.at(-1)), next: near(groups[i + 1]?.pages[0]), context: contextBefore(g) });
+    const r = await send({ type: 'translate', job, images, prev: near(groups[i - 1]?.pages.at(-1)), next: near(groups[i + 1]?.pages[0]), context: contextBefore(g) });
+    parts.delete(job);
     running--;
     if (g.state !== 'busy') return; // đã được yêu cầu dịch lại từ đầu
     const live = (p) => pages.get(p.el) === p;
@@ -279,7 +301,7 @@
   const tick = () => {
     if (dirty) scan();
     if (on && Date.now() > pauseUntil) {
-      if (limit < 2 && Date.now() > slowUntil) limit = 2;
+      if (limit < MAX && Date.now() > slowUntil) limit = MAX;
       const view = groups.map((g) => {
         const rs = g.pages.map((p) => [p.el, p.el.getBoundingClientRect()]).filter(([el, r]) => MT.placed(el, r)).map(([, r]) => r);
         return {
@@ -320,6 +342,7 @@
 
   chrome.runtime.onMessage.addListener((m, _s, reply) => {
     if (m?.type === 'mt-start') { start(m.reset); reply({ on, count: pages.size }); }
+    if (m?.type === 'mt-part') parts.get(m.job)?.(m.regions);
     if (m?.type === 'mt-status') reply({ on, count: pages.size });
   });
   // Dùng cho kiểm thử, chỉ thấy được từ extension chứ không thấy được từ trang.

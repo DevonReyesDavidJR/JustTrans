@@ -60,25 +60,27 @@ const saveProfile = async (id, profile) => {
 };
 const studying = new Map();
 const askWithProfile = async (s, run) => {
-  // Bộ mới: lượt đầu chạy một mình để có hồ sơ, các lượt sau chờ rồi dịch theo cùng một hồ sơ.
+  // Bộ mới: lượt đầu nhận diện thể loại, các lượt sau chờ tới khi có hồ sơ (AI viết hồ sơ trước tiên) rồi dịch theo cùng một hồ sơ.
   let profile = await profileOf(s.id);
-  while (!profile && studying.has(s.id)) { await studying.get(s.id); profile = await profileOf(s.id); }
+  while (!profile && studying.has(s.id)) profile = (await studying.get(s.id)) || (await profileOf(s.id));
   let done;
   if (!profile) studying.set(s.id, new Promise((ok) => { done = ok; }));
   try {
     const study = (profile?.n || 0) < STUDY;
-    const r = await run({ profile, title: s.title, study });
+    const r = await run({ profile, title: s.title, study, onProfile: (p) => done?.(p) });
     if (study && r.profile && r.boxes.length) await saveProfile(s.id, r.profile);
     return r.boxes;
   } finally { if (done) { studying.delete(s.id); done(); } }
 };
 
+const busy = {};
 const translate = async (msg, sender) => {
   const [key, s, { exhausted = {} }] = await Promise.all([getKey(), seriesFor(sender.tab.url), chrome.storage.session.get('exhausted')]);
+  const partial = (regions) => chrome.tabs.sendMessage(sender.tab.id, { type: 'mt-part', job: msg.job, regions }, { frameId: sender.frameId }).catch(() => {});
   try {
     return await MT.translateBatch({
-      ...msg, notes: s.notes, rev: s.rev, download: downloader(sender.tab.url), cache: MT.cache,
-      ask: (q) => askWithProfile(s, (extra) => MT.translateTiles({ key, ...q, ...extra, exhausted, fetch: (...a) => fetch(...a) })),
+      ...msg, notes: s.notes, rev: s.rev, download: downloader(sender.tab.url), cache: MT.cache, onRegions: msg.job && partial,
+      ask: (q) => askWithProfile(s, (extra) => MT.translateTiles({ key, ...q, ...extra, exhausted, busy, fetch: (...a) => fetch(...a) })),
     });
   } finally {
     if (Object.keys(exhausted).length) await chrome.storage.session.set({ exhausted });

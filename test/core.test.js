@@ -146,3 +146,20 @@ test('chữ hồng viền trắng trên nền kem: vẫn là màu hồng khi AI 
   }
   for (const hint of [null, [255, 255, 255], [226, 216, 200], [224, 36, 94]]) assert.deepEqual(MT.refine(d, W, H, { x: 58, y: 48, w: 184, h: 40 }, hint, [], 5).fg, [224, 36, 94], String(hint));
 });
+test('chữ trên dải nền hẹp, khoanh lệch dính viền: dải nền và nét viền ngoài vùng chữ còn nguyên', () => {
+  const W = 400, H = 160, d = new Uint8ClampedArray(W * H * 4);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const ink = y >= 74 && y < 94 && x >= 80 && x < 320 && (x - 80) % 24 < 14 && ((x - 80) % 24 < 5 || y < 79);
+    const c = ink ? [240, 240, 240] : y >= 68 && y < 100 ? [0, 0, 0] : [200, 140, 100];
+    d.set([...c, 255], (y * W + x) * 4);
+  }
+  const { patch: p } = MT.refine(d, W, H, { x: 76, y: 70, w: 248, h: 28 }, [240, 240, 240], [], 10);
+  let bad = 0;
+  for (let y = 0; y < p.h; y++) for (let x = 0; x < p.w; x++) {
+    const k = (y * p.w + x) * 4, Y = y + p.y;
+    if (p.data[k + 3] < 128) continue;
+    const want = Y >= 68 && Y < 100 ? 0 : 200;
+    if (Math.abs(p.data[k] - want) > 60) bad++;
+  }
+  assert.ok(bad < 40, `hỏng ${bad} điểm`);
+});

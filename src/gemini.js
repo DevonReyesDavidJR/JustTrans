@@ -3,7 +3,8 @@
   const MT = (globalThis.MT ||= {});
   MT.MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
   const BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-  const TIMEOUT = 25000; // Chrome dừng phần nền của extension khi một lượt tải chờ quá 30 giây
+  // Chrome dừng phần nền của extension khi một lượt tải chờ phản hồi quá 30 giây. Còn mô hình dự phòng thì đổi sang sớm hơn.
+  const WAIT = 12000, WAIT_LAST = 25000, TOTAL = 60000;
 
   MT.ApiError = class extends Error {
     constructor(kind, message, retryMs = 0) { super(message || kind); this.kind = kind; this.retryMs = retryMs; }
@@ -46,7 +47,7 @@
         + (profile ? ', refining what is already known without contradicting it unless clearly wrong' : '') + ': '
         + 'genre = main genres (e.g. cổ trang cung đấu, võ hiệp/murim, thợ săn/hệ thống, học đường, công sở, tình cảm hiện đại, kinh dị); '
         + 'setting = era and place; tone = the Vietnamese register that suits it, with the pronouns to use (e.g. trẫm/khanh/thần, ta/ngươi, tại hạ/các hạ, cậu/tớ, anh/em, tao/mày); '
-        + 'characters = the people seen so far, their relationships, and which pronouns each uses to whom. Keep every field under 60 words. Say "chưa rõ" for what cannot be told. '
+        + 'characters = the people seen so far, their relationships, and which pronouns each uses to whom. Keep every field under 25 words. Say "chưa rõ" for what cannot be told. '
         + 'Then translate in line with that profile.';
     }
     if (notes.trim()) text += `\n\nReader's notes on names and pronouns (these override everything above):\n${notes.trim().slice(0, 4000)}`;
@@ -66,6 +67,38 @@
     return out.genre && !/^chưa rõ/i.test(out.genre) ? out : null;
   };
 
+  const cleanItem = (it, count) => {
+    const b = it?.box;
+    if (!Number.isInteger(it?.i) || it.i < 0 || it.i >= count || !Array.isArray(b) || b.length !== 4 || !b.every(Number.isFinite)) return null;
+    const [y0, x0, y1, x1] = b.map((v) => Math.min(1000, Math.max(0, v)) / 1000);
+    const vi = String(it.vi ?? '').replace(/\s+/g, ' ').trim();
+    if (!vi || y1 - y0 < 0.002 || x1 - x0 < 0.002) return null;
+    const c = /^#[0-9a-f]{6}$/i.test(it.c) ? [1, 3, 5].map((k) => parseInt(it.c.slice(k, k + 2), 16)) : null;
+    return { c, i: it.i, x: x0, y: y0, w: x1 - x0, h: y1 - y0, src: String(it.src ?? '').replace(/\s+/g, ' ').trim(), vi };
+  };
+
+  // Đọc JSON đang chảy về: mỗi khi một câu (hoặc hồ sơ) vừa đủ dấu ngoặc thì báo ngay, không đợi cả câu trả lời.
+  MT.itemReader = ({ onItem, onProfile }) => {
+    let depth = 0, inString = false, escaped = false, buf = '';
+    const parse = (fn) => { try { fn(JSON.parse(buf)); } catch { /* câu hỏng: bản đầy đủ ở cuối sẽ quyết định */ } };
+    return (text) => {
+      for (const ch of text) {
+        const open = !inString && (ch === '{' || ch === '['), close = !inString && (ch === '}' || ch === ']');
+        if (open) {
+          depth++;
+          if (ch === '{' && (depth === 2 || depth === 3)) buf = '';
+        }
+        buf += ch;
+        if (inString) { if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === '"') inString = false; } else if (ch === '"') inString = true;
+        if (close) {
+          depth--;
+          if (ch === '}' && depth === 2) parse(onItem);
+          if (ch === '}' && depth === 1) parse(onProfile);
+        }
+      }
+    };
+  };
+
   MT.parseReply = (reply, count) => {
     if (reply.promptFeedback?.blockReason) throw new MT.ApiError('blocked');
     const cand = reply.candidates?.[0];
@@ -75,17 +108,7 @@
     const profile = cleanProfile(items?.profile);
     if (!Array.isArray(items)) items = items?.items;
     if (!Array.isArray(items)) throw new MT.ApiError('format');
-    const boxes = [];
-    for (const it of items) {
-      const b = it?.box;
-      if (!Number.isInteger(it?.i) || it.i < 0 || it.i >= count || !Array.isArray(b) || b.length !== 4 || !b.every(Number.isFinite)) continue;
-      const [y0, x0, y1, x1] = b.map((v) => Math.min(1000, Math.max(0, v)) / 1000);
-      const vi = String(it.vi ?? '').replace(/\s+/g, ' ').trim();
-      if (!vi || y1 - y0 < 0.002 || x1 - x0 < 0.002) continue;
-      const c = /^#[0-9a-f]{6}$/i.test(it.c) ? [1, 3, 5].map((k) => parseInt(it.c.slice(k, k + 2), 16)) : null;
-      boxes.push({ c, i: it.i, x: x0, y: y0, w: x1 - x0, h: y1 - y0, src: String(it.src ?? '').replace(/\s+/g, ' ').trim(), vi });
-    }
-    return { boxes, profile };
+    return { boxes: items.map((it) => cleanItem(it, count)).filter(Boolean), profile };
   };
 
   const toError = (status, body) => {
@@ -101,35 +124,74 @@
     return new MT.ApiError('network', msg);
   };
 
-  const call = async (model, key, body, fetchFn) => {
-    let res, json;
+  // Gộp các mẩu của luồng thành một câu trả lời trọn vẹn, vừa nhận vừa báo từng câu qua read.
+  const collect = async (body, read) => {
+    const reader = body.getReader(), dec = new TextDecoder();
+    let buf = '', text = '', finishReason, promptFeedback;
+    const line = (l) => {
+      if (!l.startsWith('data:')) return;
+      let j;
+      try { j = JSON.parse(l.slice(5)); } catch { throw new MT.ApiError('format'); }
+      if (j.error) throw toError(j.error.code, j);
+      promptFeedback ||= j.promptFeedback;
+      const cand = j.candidates?.[0];
+      finishReason = cand?.finishReason || finishReason;
+      const t = (cand?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
+      text += t;
+      read(t);
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      buf += done ? dec.decode() + '\n' : dec.decode(value, { stream: true });
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop();
+      lines.forEach(line);
+      if (done) return { promptFeedback, candidates: [{ finishReason, content: { parts: [{ text }] } }] };
+    }
+  };
+
+  const call = async (model, key, body, fetchFn, wait, read) => {
+    const stop = new AbortController();
+    let timer = setTimeout(() => stop.abort(), wait);
     try {
-      res = await fetchFn(`${BASE}/${model}:generateContent`, {
+      const res = await fetchFn(`${BASE}/${model}:streamGenerateContent?alt=sse`, {
         method: 'POST',
         headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(TIMEOUT),
+        signal: stop.signal,
       });
-      json = await res.json().catch(() => null);
-    } catch (e) { throw new MT.ApiError('network', e.message); }
-    if (!res.ok) throw toError(res.status, json);
-    if (!json) throw new MT.ApiError('format');
-    return json;
+      clearTimeout(timer);
+      timer = setTimeout(() => stop.abort(), TOTAL);
+      if (!res.ok) throw toError(res.status, await res.json().catch(() => null));
+      return await collect(res.body, read);
+    } catch (e) {
+      throw e instanceof MT.ApiError ? e : new MT.ApiError('network', e.message);
+    } finally { clearTimeout(timer); }
   };
 
   // exhausted: {model: mốc thời gian được thử lại}; hàm này ghi thêm khi một mô hình hết hạn mức ngày.
-  MT.translateTiles = async ({ key, tiles, notes, context, profile, title, study, fetch: fetchFn, exhausted = {}, now = Date.now }) => {
+  // busy: giống vậy cho mô hình vừa quá tải; các lượt sau gọi mô hình kia trước, khỏi mất thời gian thử lại.
+  // onBox, onProfile: nhận từng câu và hồ sơ ngay khi về tới; kết quả trả về mới là bản đầy đủ.
+  MT.translateTiles = async ({ key, tiles, notes, context, profile, title, study, fetch: fetchFn, exhausted = {}, busy = {}, onBox, onProfile, now = Date.now }) => {
     if (!key) throw new MT.ApiError('key', 'Chưa có API key');
     const body = MT.buildBody({ tiles, notes, context, profile, title, study });
     const errors = [];
-    for (const model of MT.MODELS) {
+    const waiting = (m) => (busy[m] > now() ? 1 : 0);
+    const models = [...MT.MODELS].sort((a, b) => waiting(a) - waiting(b));
+    for (const model of models) {
       if (exhausted[model] > now()) { errors.push(new MT.ApiError('quota')); continue; }
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          return MT.parseReply(await call(model, key, body, fetchFn), tiles.length);
+          const read = MT.itemReader({
+            onItem: (it) => { const b = cleanItem(it, tiles.length); if (b) onBox?.(b); },
+            onProfile: (p) => { const c = cleanProfile(p); if (c) onProfile?.(c); },
+          });
+          return MT.parseReply(await call(model, key, body, fetchFn, model === models.at(-1) ? WAIT_LAST : WAIT, read), tiles.length);
         } catch (e) {
           if (!(e instanceof MT.ApiError) || e.kind === 'key') throw e;
           if (e.kind === 'quota') exhausted[model] = now() + 900e3;
+          if (e.kind === 'rate') busy[model] = now() + Math.min(60e3, e.retryMs);
+          if (e.kind === 'network') busy[model] = now() + 20e3;
           if (e.kind === 'format' && attempt === 0) continue;
           errors.push(e);
           break;

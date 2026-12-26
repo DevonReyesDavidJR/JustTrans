@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "JustTrans",
   "description": "Dịch lời thoại trong tranh manhwa sang tiếng Việt ngay trên trang.",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "minimum_chrome_version": "122",
   "icons": { "16": "icons/16.png", "48": "icons/48.png", "128": "icons/128.png" },
   "action": { "default_popup": "src/popup.html", "default_icon": { "16": "icons/16.png", "48": "icons/48.png" } },

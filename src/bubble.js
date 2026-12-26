@@ -50,30 +50,42 @@
 
   // Vá nền: lấp vùng xóa bằng màu xung quanh, từ mép vào giữa, rồi làm mịn.
   const heal = (rgb, hole, w, h) => {
-    const todo = Uint8Array.from(hole);
-    const near4 = (i) => { const x = i % w, o = []; if (x) o.push(i - 1); if (x < w - 1) o.push(i + 1); if (i >= w) o.push(i - w); if (i < w * (h - 1)) o.push(i + w); return o; };
+    const todo = Uint8Array.from(hole), order = [], last = w * (h - 1);
+    const edge = (i) => { const x = i % w; return (x && !todo[i - 1]) || (x < w - 1 && !todo[i + 1]) || (i >= w && !todo[i - w]) || (i < last && !todo[i + w]); };
     let layer = [];
-    for (let i = 0; i < todo.length; i++) if (todo[i] && near4(i).some((j) => !todo[j])) layer.push(i);
-    const order = [];
+    for (let i = 0; i < todo.length; i++) if (todo[i] && edge(i)) layer.push(i);
+    const queued = new Uint8Array(w * h);
     while (layer.length) {
-      const next = new Set();
       for (const i of layer) {
-        const x = i % w, y = (i - x) / w, s = [0, 0, 0];
-        let n = 0;
-        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
-          const X = x + dx, Y = y + dy, j = Y * w + X;
-          if (X < 0 || Y < 0 || X >= w || Y >= h || todo[j]) continue;
-          n++; for (let c = 0; c < 3; c++) s[c] += rgb[j * 3 + c];
+        const x = i % w, y = (i - x) / w;
+        const xa = Math.max(0, x - 2), xb = Math.min(w - 1, x + 2), ya = Math.max(0, y - 2), yb = Math.min(h - 1, y + 2);
+        let n = 0, r = 0, g = 0, b = 0;
+        for (let Y = ya; Y <= yb; Y++) for (let j = Y * w + xa, e = Y * w + xb; j <= e; j++) {
+          if (todo[j]) continue;
+          n++; r += rgb[j * 3]; g += rgb[j * 3 + 1]; b += rgb[j * 3 + 2];
         }
-        if (n) for (let c = 0; c < 3; c++) rgb[i * 3 + c] = s[c] / n;
+        if (n) { rgb[i * 3] = r / n; rgb[i * 3 + 1] = g / n; rgb[i * 3 + 2] = b / n; }
       }
       for (const i of layer) { todo[i] = 0; order.push(i); }
-      for (const i of layer) for (const j of near4(i)) if (todo[j]) next.add(j);
-      layer = [...next];
+      const next = [], add = (j) => { if (todo[j] && !queued[j]) { queued[j] = 1; next.push(j); } };
+      for (const i of layer) { const x = i % w; if (x) add(i - 1); if (x < w - 1) add(i + 1); if (i >= w) add(i - w); if (i < last) add(i + w); }
+      layer = next;
     }
-    for (let k = 0; k < 24; k++) for (const i of k % 2 ? order : [...order].reverse()) {
-      const o = near4(i);
-      for (let c = 0; c < 3; c++) rgb[i * 3 + c] = o.reduce((s, j) => s + rgb[j * 3 + c], 0) / o.length;
+    // Vị trí 4 ô kề của từng điểm, tính sẵn một lần cho 24 lượt làm mịn.
+    const near = new Int32Array(order.length * 4).fill(-1);
+    order.forEach((i, k) => {
+      const x = i % w;
+      let p = k * 4;
+      if (x) near[p++] = (i - 1) * 3;
+      if (x < w - 1) near[p++] = (i + 1) * 3;
+      if (i >= w) near[p++] = (i - w) * 3;
+      if (i < last) near[p++] = (i + w) * 3;
+    });
+    for (let pass = 0; pass < 24; pass++) for (let q = 0; q < order.length; q++) {
+      const k = pass % 2 ? q : order.length - 1 - q, i = order[k] * 3;
+      let n = 0, r = 0, g = 0, b = 0;
+      for (let p = k * 4; p < k * 4 + 4 && near[p] >= 0; p++) { const j = near[p]; n++; r += rgb[j]; g += rgb[j + 1]; b += rgb[j + 2]; }
+      if (n) { rgb[i] = r / n; rgb[i + 1] = g / n; rgb[i + 2] = b / n; }
     }
   };
 
@@ -84,6 +96,8 @@
     let l = Math.max(0, Math.round(box.x)), t = Math.max(0, Math.round(box.y));
     let r = Math.min(W - 1, Math.round(box.x + box.w)), b = Math.min(H - 1, Math.round(box.y + box.h));
     const px = (x, y) => { const i = (y * W + x) * 4; return [data[i], data[i + 1], data[i + 2]]; };
+    // Độ lệch màu của một điểm so với c, không tạo mảng tạm.
+    const off = (x, y, c) => { const i = (y * W + x) * 4; return Math.abs(data[i] - c[0]) + Math.abs(data[i + 1] - c[1]) + Math.abs(data[i + 2] - c[2]); };
     const histogram = (m) => {
       const bins = new Map();
       for (let y = Math.max(0, t - m); y <= Math.min(H - 1, b + m); y++) for (let x = Math.max(0, l - m); x <= Math.min(W - 1, r + m); x++) {
@@ -111,7 +125,7 @@
       let best = null;
       for (const c of colors) {
         const mask = new Uint8Array(w * h);
-        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (dist(px(x + x0, y + y0), c) < 100) mask[y * w + x] = 1;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (off(x + x0, y + y0, c) < 100) mask[y * w + x] = 1;
         // Rìa nhòe của nét chữ chỉ dày 1 điểm ảnh; nét chữ thật thì chứa được ô 2x2.
         let thick = 0, count = 0;
         for (let y = 0; y < h - 1; y++) for (let x = 0; x < w - 1; x++) { const i = y * w + x; if (mask[i]) { count++; if (mask[i + 1] && mask[i + w] && mask[i + w + 1]) thick++; } }
@@ -136,7 +150,7 @@
     const pure = (c) => {
       if (dist(c, main) <= 150) return c;
       const near = [];
-      for (let y = t; y <= b; y++) for (let x = l; x <= r; x++) { const p = px(x, y); if (dist(p, main) > 150 && dist(p, c) < 200) near.push(p); }
+      for (let y = t; y <= b; y++) for (let x = l; x <= r; x++) { if (off(x, y, main) > 150 && off(x, y, c) < 200) near.push(px(x, y)); }
       near.sort((p, q) => dist(q, main) - dist(p, main));
       const top = near.slice(0, Math.max(1, Math.ceil(near.length * 0.3)));
       return [0, 1, 2].map((k) => Math.round(top.reduce((s, p) => s + p[k], 0) / top.length));
@@ -154,7 +168,7 @@
         e[0] += p[0]; e[1] += p[1]; e[2] += p[2]; e[3]++;
         bins.set(k, e);
       };
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (dist(px(x + x0, y + y0), fg) < rim) kind[y * w + x] = 1;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (off(x + x0, y + y0, fg) < rim) kind[y * w + x] = 1;
       const visit = (x, y) => { if (x >= 0 && y >= 0 && x < w && y < h && !kind[y * w + x]) { kind[y * w + x] = 2; stack.push(x, y); } };
       for (let x = 0; x < w; x++) { visit(x, 0); visit(x, h - 1); }
       for (let y = 0; y < h; y++) { visit(0, y); visit(w - 1, y); }
@@ -203,6 +217,10 @@
       while (b > t && !has(l, r, b, b)) b--;
       while (l < r && !has(l, l, t, b)) l++;
       while (r > l && !has(r, r, t, b)) r--;
+      // Khoanh lệch thì ô còn dính cả viền bong bóng hay nét vẽ: chỉ giữ phần quanh các nét chữ đã nhận ra.
+      const got = all.filter((c) => picked.has(c.id)), k = Math.round(lineH * 0.4);
+      l = Math.max(l, Math.min(...got.map((c) => c.l)) - k); r = Math.min(r, Math.max(...got.map((c) => c.r)) + k);
+      t = Math.max(t, Math.min(...got.map((c) => c.t)) - k); b = Math.min(b, Math.max(...got.map((c) => c.b)) + k);
     }
 
     /* Nền: một màu, hoặc chuyển màu theo chiều dọc hay ngang. Không khớp thì là chữ nằm trên tranh. */
@@ -236,7 +254,7 @@
         let bad = 0;
         for (let q = from; q <= to; q++) {
           const [x, y] = flat(s) ? [q, p] : [p, q];
-          if (dist(px(x, y), pick.fn(x, y)) < 60) continue;
+          if (off(x, y, pick.fn(x, y)) < 60) continue;
           if (q - from < 3 || to - q < 3) return false;
           bad++;
         }
@@ -272,16 +290,52 @@
         const i = (y + Y0) * W + x + X0, k = y * w + x;
         for (let c = 0; c < 3; c++) rgb[k * 3 + c] = data[i * 4 + c];
         // Nét chữ dính liền với nét vẽ cùng màu: vẫn xóa phần nằm trong ô AI khoanh.
-        const inStart = x + X0 >= start.l && x + X0 <= start.r && y + Y0 >= start.t && y + Y0 <= start.b;
+        const inStart = x + X0 >= Math.max(L, start.l) && x + X0 <= Math.min(R, start.r) && y + Y0 >= Math.max(T, start.t) && y + Y0 <= Math.min(B, start.b);
         if (picked.has(label[i]) || (inStart && inkMask[i])) { hole[k] = 1; n++; }
       }
       // Không nhận ra nét chữ nào: phủ một lớp mờ, vẫn nhìn xuyên qua được, thay vì xóa.
       const veil = n < box.w * box.h * 0.03;
       if (veil) for (let y = Math.max(Y0, start.t); y <= Math.min(Y1, start.b); y++) for (let x = Math.max(X0, start.l); x <= Math.min(X1, start.r); x++) hole[(y - Y0) * w + x - X0] = 1;
+      const tight = dilate(hole, w, h, 3);
       hole = dilate(hole, w, h, pad);
+      /* Nền trơn ngay sau chữ thì giữ nguyên, chỉ xóa nét chữ và phần nhòe của nó; nhờ vậy dải nền hẹp và viền khung không bị xóa lây. */
+      let plain = false, dirty = null; // dirty: điểm khác màu nền, không được lấy làm màu vá
+      if (!veil) {
+        const bins = new Map();
+        let free = 0;
+        const each = (fn) => { for (let y = Math.max(0, T - Y0); y <= Math.min(h - 1, B - Y0); y++) for (let x = Math.max(0, L - X0); x <= Math.min(w - 1, R - X0); x++) if (!tight[y * w + x]) fn(x + X0, y + Y0); };
+        each((x, y) => {
+          const p = px(x, y), k = ((p[0] >> 5) << 6) | ((p[1] >> 5) << 3) | (p[2] >> 5), e = bins.get(k) || [0, 0, 0, 0];
+          e[0] += p[0]; e[1] += p[1]; e[2] += p[2]; e[3]++; free++;
+          bins.set(k, e);
+        });
+        const top = mode(bins, () => true), one = top && mean(top), back = solid ? pick.fn : () => one;
+        let same = 0;
+        if (top) each((x, y) => { if (off(x, y, back(x, y)) < 45) same++; });
+        // Nền trơn còn trải rộng ra ngoài tầm vá thì vá như thường đã đẹp; chỉ dè dặt khi tranh nằm ngay sát.
+        const far = ['l', 'r', 't', 'b'].flatMap((q) => { const k = pad + soft, v = { l: L - k, r: R + k, t: T - k, b: B + k }[q], o = []; for (let u = flat(q) ? L : T; u <= (flat(q) ? R : B); u++) o.push(flat(q) ? [u, v] : [v, u]); return o; })
+          .filter(([x, y]) => x >= 0 && y >= 0 && x < W && y < H);
+        const close = far.filter(([x, y]) => off(x, y, back(x, y)) > 60).length > far.length * 0.1;
+        plain = free > 0 && same / free > 0.7 && close;
+        // Quầng sáng là màu pha giữa nền và chữ, tức nằm sát đường thẳng nối hai màu đó.
+        const glow = (x, y, c) => {
+          const p = px(x, y), v = [0, 1, 2].map((k) => fg[k] - c[k]);
+          const f = Math.max(0, Math.min(1, v.reduce((n, e, k) => n + e * (p[k] - c[k]), 0) / Math.max(1, v.reduce((n, e) => n + e * e, 0))));
+          return dist(p, c.map((e, k) => e + v[k] * f)) < 45;
+        };
+        if (plain) dirty = new Uint8Array(w * h);
+        if (plain) for (let k = 0; k < hole.length; k++) {
+          const x = (k % w) + X0, y = ((k / w) | 0) + Y0, c = back(x, y), d = off(x, y, c);
+          if (d >= 14) dirty[k] = 1;
+          if (!hole[k] || tight[k]) continue;
+          const inside = x >= L && x <= R && y >= T && y <= B;
+          // Ngoài phạm vi chữ chỉ xóa quầng sáng: màu nằm giữa màu chữ và màu nền.
+          if (d < 14 || (!inside && (off(x, y, fg) < 60 || !glow(x, y, c)))) hole[k] = 0;
+        }
+      }
       // Phần nhòe của nét chữ nằm sát vùng xóa cũng phải đi theo.
       const rim = dilate(hole, w, h, 3);
-      for (let k = 0; k < hole.length; k++) if (rim[k] && dist([rgb[k * 3], rgb[k * 3 + 1], rgb[k * 3 + 2]], fg) < 220 && !(label[(((k / w) | 0) + Y0) * W + (k % w) + X0] && !picked.has(label[(((k / w) | 0) + Y0) * W + (k % w) + X0]))) hole[k] = 1;
+      for (let k = 0; k < hole.length; k++) if (rim[k] && !hole[k] && (!dirty || dirty[k]) && dist([rgb[k * 3], rgb[k * 3 + 1], rgb[k * 3 + 2]], fg) < 220 && !(label[(((k / w) | 0) + Y0) * W + (k % w) + X0] && !picked.has(label[(((k / w) | 0) + Y0) * W + (k % w) + X0]))) hole[k] = 1;
       // Mép chỗ vá mờ dần ra ngoài để không thấy ranh giới; phần có nét chữ vẫn che hoàn toàn.
       const alpha = new Uint8Array(w * h);
       let wide = hole;
@@ -291,6 +345,8 @@
         const a = Math.round(255 * (0.5 + 0.5 * Math.cos((Math.PI * step) / (soft + 1))));
         for (let k = 0; k < wide.length; k++) if (wide[k] && !alpha[k]) alpha[k] = a;
       }
+      // Nền trơn: chỉ vá từ điểm nền sạch, và không đụng tới tranh nằm ngoài nền đó.
+      if (plain) for (let k = 0; k < wide.length; k++) if (wide[k] && !hole[k]) { if (dirty[k]) alpha[k] = 0; else wide[k] = 0; }
       heal(rgb, wide, w, h);
       const px4 = new Uint8ClampedArray(w * h * 4);
       for (let k = 0; k < hole.length; k++) if (alpha[k]) { px4[k * 4] = rgb[k * 3]; px4[k * 4 + 1] = rgb[k * 3 + 1]; px4[k * 4 + 2] = rgb[k * 3 + 2]; px4[k * 4 + 3] = veil ? alpha[k] * 0.6 : alpha[k]; }
