@@ -50,7 +50,8 @@
 
   const fit = (box, w) => {
     const span = box.firstChild;
-    let lo = 9, hi = Math.max(10, Math.min(34, w * 0.048));
+    // Không to hơn chữ gốc, để không lấn thêm vào tranh.
+    let lo = 9, hi = Math.max(11, Math.min(40, w * box.dataset.size));
     const ok = (s) => { box.style.fontSize = s + 'px'; return span.offsetHeight <= box.clientHeight && span.scrollWidth <= box.clientWidth; };
     if (ok(hi)) return;
     for (let i = 0; i < 6; i++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; }
@@ -95,12 +96,12 @@
     const covers = document.createElement('div'), texts = document.createElement('div');
     p.view.append(covers, texts);
     for (const r of p.regions) {
-      const at = `left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%;`;
       const cover = document.createElement('div');
       cover.className = 'c';
-      cover.style.cssText = at + `background:${r.patch ? `url(${r.patch}) 0 0/100% 100% no-repeat` : r.bg2 ? `linear-gradient(${r.dir === 'v' ? 'to bottom' : 'to right'},rgb(${r.bg.join()}),rgb(${r.bg2.join()}))` : `rgb(${r.bg.join()})`}`;
+      cover.style.cssText = `left:${r.at.x * 100}%;top:${r.at.y * 100}%;width:${r.at.w * 100}%;height:${r.at.h * 100}%;` + `background:url(${r.patch}) 0 0/100% 100% no-repeat`;
       const b = document.createElement('div'), s = document.createElement('span');
       b.className = 't';
+      b.dataset.size = r.size;
       s.textContent = r.vi;
       b.append(s);
       // Chữ trên tranh không có khung nên được rộng thêm hai bên, đỡ phải thu nhỏ.
@@ -262,7 +263,8 @@
           // Bong bóng bị mép màn hình cắt ngang: để dành cho lần chụp sau.
           if (q.y < 0.01 && a > 0.005) { from = Math.max(from, bottom); continue; }
           if (q.y + q.h > 0.99 && b < 0.995) { to = Math.min(to, top); continue; }
-          const n = { ...q, x: (x - r.left + q.x * w) / r.width, w: (q.w * w) / r.width, y: top, h: bottom - top };
+          const n = { ...q, x: (x - r.left + q.x * w) / r.width, w: (q.w * w) / r.width, y: top, h: bottom - top,
+            at: { x: (x - r.left + q.at.x * w) / r.width, w: (q.at.w * w) / r.width, y: a + q.at.y * (b - a), h: q.at.h * (b - a) }, size: (q.size * w) / r.width };
           if (!p.regions.some((o) => MT.overlap(o, n) > 0.3)) p.regions.push(n);
         }
         p.shot.push([from, Math.max(from, to)]);

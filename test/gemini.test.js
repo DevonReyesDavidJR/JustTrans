@@ -14,9 +14,9 @@ const run = async (replies, extra = {}) => {
     if (r instanceof Error) throw r;
     return { ok: r.status < 400, status: r.status, json: async () => r.body };
   };
-  let out, err;
-  try { out = await MT.translateTiles({ key: 'SECRET', tiles: ['x'], fetch, ...extra }); } catch (e) { err = e; }
-  return { out, err, models: calls.map((c) => c.url.match(/models\/(.*):/)[1]), calls };
+  let full, err;
+  try { full = await MT.translateTiles({ key: 'SECRET', tiles: ['x'], fetch, ...extra }); } catch (e) { err = e; }
+  return { out: full?.boxes, profile: full?.profile, err, models: calls.map((c) => c.url.match(/models\/(.*):/)[1]), calls };
 };
 
 test('dịch thành công, key chỉ nằm trong header', async () => {
@@ -63,6 +63,18 @@ test('bị từ chối nội dung', async () => {
 test('đọc màu chữ, bỏ qua màu sai định dạng', async () => {
   const r = await run([ok([{ ...item, c: '#FFe14d' }, { ...item, c: 'red;x' }])]);
   assert.deepEqual(r.out.map((x) => x.c), [[255, 225, 77], null]);
+});
+test('lập hồ sơ thể loại, dùng lại ở lượt sau, ghi chú của người đọc đứng sau cùng', async () => {
+  const profile = { genre: 'cổ trang cung đấu', setting: 'Joseon', tone: 'trẫm/khanh', characters: 'vua, cận vệ' };
+  const a = await run([ok({ profile, items: [item] })], { study: true });
+  assert.deepEqual(a.profile, profile);
+  assert.equal(a.out.length, 1);
+  assert.ok(JSON.parse(a.calls[0].init.body).generationConfig.responseSchema.properties.profile);
+  const b = await run([ok({ items: [item] })], { profile, notes: 'Vua xưng ta' });
+  const body = JSON.parse(b.calls[0].init.body), text = body.contents[0].parts.at(-1).text;
+  assert.ok(!body.generationConfig.responseSchema.properties.profile);
+  assert.ok(text.indexOf('trẫm/khanh') > 0 && text.indexOf('Vua xưng ta') > text.indexOf('trẫm/khanh'));
+  assert.equal((await run([ok({ profile: { genre: 'Chưa rõ' }, items: [] })], { study: true })).profile, null);
 });
 test('bỏ ô hỏng', async () => {
   const r = await run([ok([{ ...item, i: 5 }, { ...item, box: [1, 2] }, { ...item, vi: ' ' }, { ...item, box: [300, 1, 100, 2] }, null, item])]);

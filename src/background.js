@@ -45,17 +45,40 @@ const downloader = (pageUrl) => async ({ url, dataUrl }) => {
   return res.blob();
 };
 
-const notesFor = async (pageUrl) => {
+const seriesFor = async (pageUrl) => {
   const { series = {}, seriesByKey = {} } = await chrome.storage.local.get(['series', 'seriesByKey']);
-  return series[seriesByKey[MT.seriesKey(pageUrl)]]?.notes || '';
+  const key = MT.seriesKey(pageUrl), name = seriesByKey[key];
+  return { id: name || key, title: name || '', notes: series[name]?.notes || '', rev: series[name]?.rev || 0 };
+};
+
+// Hồ sơ thể loại của từng bộ, do AI lập ngay trong những lượt dịch đầu nên không tốn thêm lượt.
+const STUDY = 3;
+const profileOf = async (id) => (await chrome.storage.local.get('profiles')).profiles?.[id] || null;
+const saveProfile = async (id, profile) => {
+  const { profiles = {} } = await chrome.storage.local.get('profiles');
+  await chrome.storage.local.set({ profiles: { ...profiles, [id]: { ...profile, n: (profiles[id]?.n || 0) + 1 } } });
+};
+const studying = new Map();
+const askWithProfile = async (s, run) => {
+  // Bộ mới: lượt đầu chạy một mình để có hồ sơ, các lượt sau chờ rồi dịch theo cùng một hồ sơ.
+  let profile = await profileOf(s.id);
+  while (!profile && studying.has(s.id)) { await studying.get(s.id); profile = await profileOf(s.id); }
+  let done;
+  if (!profile) studying.set(s.id, new Promise((ok) => { done = ok; }));
+  try {
+    const study = (profile?.n || 0) < STUDY;
+    const r = await run({ profile, title: s.title, study });
+    if (study && r.profile && r.boxes.length) await saveProfile(s.id, r.profile);
+    return r.boxes;
+  } finally { if (done) { studying.delete(s.id); done(); } }
 };
 
 const translate = async (msg, sender) => {
-  const [key, notes, { exhausted = {} }] = await Promise.all([getKey(), notesFor(sender.tab.url), chrome.storage.session.get('exhausted')]);
+  const [key, s, { exhausted = {} }] = await Promise.all([getKey(), seriesFor(sender.tab.url), chrome.storage.session.get('exhausted')]);
   try {
     return await MT.translateBatch({
-      ...msg, notes, download: downloader(sender.tab.url), cache: MT.cache,
-      ask: (q) => MT.translateTiles({ key, ...q, exhausted, fetch: (...a) => fetch(...a) }),
+      ...msg, notes: s.notes, rev: s.rev, download: downloader(sender.tab.url), cache: MT.cache,
+      ask: (q) => askWithProfile(s, (extra) => MT.translateTiles({ key, ...q, ...extra, exhausted, fetch: (...a) => fetch(...a) })),
     });
   } finally {
     if (Object.keys(exhausted).length) await chrome.storage.session.set({ exhausted });

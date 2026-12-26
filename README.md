@@ -14,7 +14,7 @@ API key: dán vào phần cài đặt của extension, hoặc tạo tệp `confi
 2. Cuộn đọc. Extension dịch sẵn 6 trang phía trước.
 3. Bảng ở góc phải dưới: xem bản gốc, dừng, tiếp tục.
 
-Ghi tên nhân vật và cách xưng hô vào ô ghi chú để các chương dịch nhất quán.
+AI tự nhận ra thể loại, bối cảnh và cách xưng hô của bộ truyện trong những lượt dịch đầu, rồi dùng cho mọi chương. Xem kết quả trong cửa sổ extension; nếu sai, bấm **Phân tích lại và dịch lại**, hoặc ghi tên nhân vật và cách xưng hô vào ô ghi chú (ghi chú luôn được ưu tiên).
 
 ## Tự cập nhật
 1. Mở phần cài đặt của extension, bấm **Chọn thư mục cài đặt**, chọn đúng thư mục đã nạp vào Chrome.
@@ -25,7 +25,8 @@ Extension kiểm tra GitHub mỗi 6 giờ và khi mở Chrome, rồi tự cài n
 **Phát hành bản mới:** tăng `version` trong `manifest.json` rồi push lên nhánh `main`. Repo phải ở chế độ public.
 
 ## Giới hạn
-- Ảnh được gửi tới Google để dịch.
+- Ảnh, tên bộ truyện và ghi chú được gửi tới Google để dịch.
+- Chữ nằm trên tranh được xóa theo từng nét rồi vá nền; chỗ vá có thể hơi nhòe nếu nền nhiều chi tiết.
 - Mỗi lần mở chương mới phải bấm nút lại.
 - Không dịch chữ hiệu ứng vẽ trong tranh. Không chạy với trang vẽ truyện bằng canvas hoặc nhúng truyện trong khung (iframe).
 - Trang chặn tải ảnh thì extension chụp màn hình, nên chỉ dịch được phần đang xem.

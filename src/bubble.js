@@ -260,25 +260,28 @@
       }
     }
     let patch;
-    // Chỉ nền phẳng một màu mới tô cả ô; nền chuyển màu hay tranh thì vá từng nét cho liền mạch.
-    if (!solid || pick.bg2 || pick.err > 10) {
-      const soft = 6, m = solid ? 0 : pad + 4 + soft;
-      l = Math.max(0, l - m); t = Math.max(0, t - m); r = Math.min(W - 1, r + m); b = Math.min(H - 1, b + m);
-      const w = r - l + 1, h = b - t + 1, rgb = new Float32Array(w * h * 3);
+    // Không bao giờ phủ hộp: luôn chỉ xóa đúng nét chữ.
+    {
+      const soft = 6, m = pad + soft + 3;
+      if (!solid) { l = Math.max(0, l - pad); t = Math.max(0, t - pad); r = Math.min(W - 1, r + pad); b = Math.min(H - 1, b + pad); }
+      // Vùng vá rộng hơn nét chữ một đoạn để mép kịp mờ hết, không bị cắt ngang.
+      const X0 = Math.max(0, L - m), Y0 = Math.max(0, T - m), X1 = Math.min(W - 1, R + m), Y1 = Math.min(H - 1, B + m);
+      const w = X1 - X0 + 1, h = Y1 - Y0 + 1, rgb = new Float32Array(w * h * 3);
       let hole = new Uint8Array(w * h), n = 0;
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        const i = (y + t) * W + x + l, k = y * w + x;
+        const i = (y + Y0) * W + x + X0, k = y * w + x;
         for (let c = 0; c < 3; c++) rgb[k * 3 + c] = data[i * 4 + c];
         // Nét chữ dính liền với nét vẽ cùng màu: vẫn xóa phần nằm trong ô AI khoanh.
-        const inStart = x + l >= start.l && x + l <= start.r && y + t >= start.t && y + t <= start.b;
+        const inStart = x + X0 >= start.l && x + X0 <= start.r && y + Y0 >= start.t && y + Y0 <= start.b;
         if (picked.has(label[i]) || (inStart && inkMask[i])) { hole[k] = 1; n++; }
       }
-      // Không nhận ra nét chữ nào: đành che đúng ô AI khoanh.
-      if (n < box.w * box.h * 0.03) for (let y = Math.max(t, start.t); y <= Math.min(b, start.b); y++) for (let x = Math.max(l, start.l); x <= Math.min(r, start.r); x++) hole[(y - t) * w + x - l] = 1;
+      // Không nhận ra nét chữ nào: phủ một lớp mờ, vẫn nhìn xuyên qua được, thay vì xóa.
+      const veil = n < box.w * box.h * 0.03;
+      if (veil) for (let y = Math.max(Y0, start.t); y <= Math.min(Y1, start.b); y++) for (let x = Math.max(X0, start.l); x <= Math.min(X1, start.r); x++) hole[(y - Y0) * w + x - X0] = 1;
       hole = dilate(hole, w, h, pad);
       // Phần nhòe của nét chữ nằm sát vùng xóa cũng phải đi theo.
       const rim = dilate(hole, w, h, 3);
-      for (let k = 0; k < hole.length; k++) if (rim[k] && dist([rgb[k * 3], rgb[k * 3 + 1], rgb[k * 3 + 2]], fg) < 220 && !(label[(((k / w) | 0) + t) * W + (k % w) + l] && !picked.has(label[(((k / w) | 0) + t) * W + (k % w) + l]))) hole[k] = 1;
+      for (let k = 0; k < hole.length; k++) if (rim[k] && dist([rgb[k * 3], rgb[k * 3 + 1], rgb[k * 3 + 2]], fg) < 220 && !(label[(((k / w) | 0) + Y0) * W + (k % w) + X0] && !picked.has(label[(((k / w) | 0) + Y0) * W + (k % w) + X0]))) hole[k] = 1;
       // Mép chỗ vá mờ dần ra ngoài để không thấy ranh giới; phần có nét chữ vẫn che hoàn toàn.
       const alpha = new Uint8Array(w * h);
       let wide = hole;
@@ -290,12 +293,11 @@
       }
       heal(rgb, wide, w, h);
       const px4 = new Uint8ClampedArray(w * h * 4);
-      for (let k = 0; k < hole.length; k++) if (alpha[k]) { px4[k * 4] = rgb[k * 3]; px4[k * 4 + 1] = rgb[k * 3 + 1]; px4[k * 4 + 2] = rgb[k * 3 + 2]; px4[k * 4 + 3] = alpha[k]; }
-      patch = { w, h, data: px4 };
+      for (let k = 0; k < hole.length; k++) if (alpha[k]) { px4[k * 4] = rgb[k * 3]; px4[k * 4 + 1] = rgb[k * 3 + 1]; px4[k * 4 + 2] = rgb[k * 3 + 2]; px4[k * 4 + 3] = veil ? alpha[k] * 0.6 : alpha[k]; }
+      patch = { x: X0, y: Y0, w, h, data: px4 };
     }
-    const out = { box: { x: l, y: t, w: r - l + 1, h: b - t + 1 }, bg: pick.bg.map(Math.round), fg, solid };
+    const out = { box: { x: l, y: t, w: r - l + 1, h: b - t + 1 }, bg: pick.bg.map(Math.round), fg, solid, size: (est || lineH) * 0.95, patch };
     if (solid && pick.bg2 && dist(pick.bg, pick.bg2) > 20) Object.assign(out, { bg2: pick.bg2.map(Math.round), dir: pick.dir });
-    if (patch) out.patch = patch;
     return out;
   };
 })();

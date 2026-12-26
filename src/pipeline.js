@@ -53,13 +53,13 @@
   };
 
   // images: [{url} | {dataUrl}]; prev/next: ảnh liền kề, chỉ tải khi mép nhóm cắt ngang tranh.
-  MT.translateBatch = async ({ images, prev, next, notes = '', context, download, ask, cache }) => {
+  MT.translateBatch = async ({ images, prev, next, notes = '', rev = 0, context, download, ask, cache }) => {
     const loaded = await Promise.all(images.map((s) => load(s, download)));
     const failed = loaded.flatMap((v, i) => (v ? [] : [i]));
     const good = loaded.flatMap((v, i) => (v ? [{ ...v, img: i }] : []));
     if (!good.length) return { regions: [], failed };
 
-    const key = await hex(new TextEncoder().encode(JSON.stringify([4, notes, loaded.map((v) => v?.hash)])));
+    const key = await hex(new TextEncoder().encode(JSON.stringify([7, notes, rev, loaded.map((v) => v?.hash)])));
     const hit = await cache.get(key);
     if (hit) return { regions: hit, failed, cached: true };
 
@@ -120,12 +120,15 @@
       const at = { ...r.box, x: r.box.x + x0, y: r.box.y + y0 };
       const pos = MT.toImageRegion(at, spans, width);
       let patch;
-      if (r.patch) {
+      {
         const p = new OffscreenCanvas(r.patch.w, r.patch.h);
         p.getContext('2d').putImageData(new ImageData(r.patch.data, r.patch.w, r.patch.h), 0, 0);
         patch = 'data:image/webp;base64,' + (await base64(await p.convertToBlob({ type: 'image/webp', quality: 0.85 })));
       }
-      if (pos) regions.push({ ...pos, patch, src: b.src, vi: b.vi, bg: r.bg, bg2: r.bg2, dir: r.dir, fg: r.fg, solid: r.solid });
+      if (pos) {
+        const ky = pos.h / r.box.h, dx = r.patch.x - r.box.x, dy = r.patch.y - r.box.y;
+        regions.push({ ...pos, patch, at: { x: pos.x + dx / width, y: pos.y + dy * ky, w: r.patch.w / width, h: r.patch.h * ky }, size: r.size / width, src: b.src, vi: b.vi, bg: r.bg, bg2: r.bg2, dir: r.dir, fg: r.fg, solid: r.solid });
+      }
     }
     for (const s of spans) s.bitmap.close();
     if (!failed.length) await cache.set(key, regions);

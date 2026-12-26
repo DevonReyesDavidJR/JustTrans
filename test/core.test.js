@@ -126,10 +126,10 @@ test('chữ trên tranh: chỉ vá quanh nét chữ, không che tranh, không la
   assert.ok(r.box.h < 90 && r.box.w < 180, JSON.stringify(r.box));
   assert.ok(r.patch);
   {
-    const { w, h, data } = r.patch;
+    const { w, h, data, x: px, y: py } = r.patch;
     let on = 0;
     for (let k = 0; k < w * h; k++) {
-      const x = (k % w) + r.box.x, y = ((k / w) | 0) + r.box.y;
+      const x = (k % w) + px, y = ((k / w) | 0) + py;
       if (data[k * 4 + 3] && data[k * 4 + 3] < 255) { assert.ok(y < 118 && !text(x, y)); continue; }
       if (data[k * 4 + 3]) { on++; assert.ok(y < 112, 'lan xuống tóc'); assert.ok(data[k * 4] > 120, 'còn vết chữ'); }
       else assert.ok(!text(x, y), 'chưa xóa hết chữ');

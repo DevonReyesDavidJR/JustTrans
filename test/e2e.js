@@ -55,7 +55,8 @@ const fakeAI = () => {
   self.fetch = async (url, init) => {
     if (!String(url).includes('generativelanguage')) return real(url, init);
     const body = JSON.parse(init.body);
-    self.calls.push({ tiles: body.contents[0].parts.filter((p) => p.inlineData).length, mode: self.mode, text: body.contents[0].parts.at(-1).text });
+    const study = !!body.generationConfig.responseSchema.properties.profile;
+    self.calls.push({ study, at: Date.now(), tiles: body.contents[0].parts.filter((p) => p.inlineData).length, mode: self.mode, text: body.contents[0].parts.at(-1).text });
     const err = (status, error) => new Response(JSON.stringify({ error }), { status });
     if (self.mode === 'rate') return err(429, { message: 'slow', details: [{ violations: [{ quotaId: 'PerMinute' }] }, { retryDelay: '2s' }] });
     if (self.mode === 'day') return err(429, { message: 'day', details: [{ violations: [{ quotaId: 'PerDay' }] }] });
@@ -79,7 +80,7 @@ const fakeAI = () => {
       flush(); i++;
     }
     await new Promise((r) => setTimeout(r, 300));
-    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(out) }] } }] }));
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ items: out, ...(study && { profile: { genre: 'võ hiệp', setting: 'GIANGHO9', tone: 'ta/ngươi', characters: 'A' } }) }) }] } }] }));
   };
 };
 
@@ -208,13 +209,24 @@ const fakeAI = () => {
   await step('ghi chú xưng hô được gửi cho AI', async () => {
     await sw.evaluate(async () => {
       self.mode = 'ok'; await chrome.storage.session.clear(); await MT.cache.clear();
-      await chrome.storage.local.set({ series: { S: { notes: 'Minho xưng tôi' } }, seriesByKey: { 'localhost/manga/single': 'S' } });
+      await chrome.storage.local.set({ profiles: { S: { n: 3, genre: 'Học đường, tình cảm', tone: 'Thân mật, cậu/tớ', setting: '', characters: '' } }, series: { S: { notes: 'Minho xưng tôi' } }, seriesByKey: { 'localhost/manga/single': 'S' } });
     });
     await page.goto(base + '/single/chapter-1'); await page.waitForTimeout(400); await start(page);
     await until('dịch', (x) => x.pages[0]?.done);
     assert.ok(await sw.evaluate(() => self.calls.at(-1).text.includes('Minho xưng tôi')));
   });
+  await step('lượt đầu lập hồ sơ thể loại một mình, các lượt sau dùng lại', async () => {
+    await sw.evaluate(async () => { self.calls.length = 0; await MT.cache.clear(); await (async () => { const { profiles } = await chrome.storage.local.get('profiles'); delete profiles['localhost/manga/lazy']; await chrome.storage.local.set({ profiles }); })(); });
+    await page.goto(base + '/lazy/chapter-1'); await page.waitForTimeout(400); await start(page);
+    await until('dịch', (x) => x.pages.slice(0, 7).every((p) => p.done) && !x.running);
+    const calls = await sw.evaluate(() => self.calls);
+    assert.ok(calls.length >= 2 && calls[0].study && !calls[0].text.includes('GIANGHO9'));
+    assert.ok(calls.slice(1).every((c) => c.text.includes('GIANGHO9') && c.at - calls[0].at >= 300));
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight)); await until('cuối', (x) => x.pages.at(-1).done && !x.running);
+    assert.equal(await sw.evaluate(() => self.calls.filter((c) => c.study).length <= 4), true);
+  });
   await step('cửa sổ extension và phần cài đặt', async () => {
+    await page.goto(base + '/single/chapter-1');
     const id = sw.url().split('/')[2];
     const o = await ctx.newPage(); const errs = []; o.on('pageerror', (e) => errs.push(e.message));
     await o.setViewportSize({ width: 700, height: 520 });
@@ -223,9 +235,11 @@ const fakeAI = () => {
     await o.screenshot({ path: `${OUT}/options.png` });
     // Mở như một thẻ riêng nên thẻ đang mở là chính nó: giả lập thẻ truyện.
     await o.addInitScript((u) => { const q = chrome.tabs.query; chrome.tabs.query = async () => (await q.call(chrome.tabs, {})).filter((t) => t.url?.startsWith(u)); }, base);
-    await o.setViewportSize({ width: 320, height: 380 });
+    await o.setViewportSize({ width: 320, height: 540 });
     await o.goto(`chrome-extension://${id}/src/popup.html`);
     await o.waitForFunction(() => document.getElementById('notes').value === 'Minho xưng tôi');
+    await o.waitForSelector('#ai:not([hidden])');
+    assert.equal(await o.textContent('#genre'), 'Học đường, tình cảm');
     await o.screenshot({ path: `${OUT}/popup.png` });
     assert.deepEqual(errs, []);
   });
