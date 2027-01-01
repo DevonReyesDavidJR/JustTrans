@@ -11,12 +11,33 @@
     return btoa(s);
   });
 
+  const open = async (src, download) => {
+    const blob = await download(src);
+    const [bitmap, hash] = await Promise.all([createImageBitmap(blob), blob.arrayBuffer().then(hex)]);
+    return { bitmap, hash };
+  };
+  // Dải ảnh dài được nhiều nhóm dùng chung: giữ lại ít lâu để không tải và giải nén lại cho từng đoạn.
+  const strips = new Map();
+  let sweep;
+  const forget = (url) => { strips.get(url)?.then((v) => v.bitmap.close(), () => {}); strips.delete(url); };
+  const strip = (src, download) => {
+    const got = strips.get(src.url) || open(src, download);
+    strips.delete(src.url);
+    strips.set(src.url, got); // dùng gần nhất nằm cuối
+    got.catch(() => strips.delete(src.url));
+    if (strips.size > 2) forget(strips.keys().next().value);
+    clearTimeout(sweep);
+    sweep = setTimeout(() => [...strips.keys()].forEach(forget), 60000);
+    return got;
+  };
   const load = async (src, download) => {
     try {
-      const blob = await download(src);
-      const bytes = await blob.arrayBuffer();
-      const bitmap = await createImageBitmap(blob);
-      return { bitmap, hash: await hex(bytes) };
+      if (!src.part) return await open(src, download);
+      const v = await (src.url ? strip(src, download) : open(src, download)), H = v.bitmap.height;
+      const y0 = Math.round(src.part[0] * H), y1 = Math.round(src.part[1] * H);
+      const bitmap = await createImageBitmap(v.bitmap, 0, y0, v.bitmap.width, y1 - y0);
+      if (!src.url) v.bitmap.close();
+      return { bitmap, hash: `${v.hash}:${y0}-${y1}` };
     } catch { return null; }
   };
 
@@ -53,12 +74,15 @@
   };
 
   // onRegions: nhận từng ô chữ ngay khi AI đọc xong; kết quả trả về mới là bản đầy đủ.
-  // images: [{url} | {dataUrl}]; prev/next: ảnh liền kề, chỉ tải khi mép nhóm cắt ngang tranh.
+  // images: [{url} | {dataUrl}], kèm part [từ, tới] nếu chỉ lấy một đoạn của dải dài; prev/next: ảnh liền kề, chỉ tải khi mép nhóm cắt ngang tranh.
   MT.translateBatch = async ({ images, prev, next, notes = '', rev = 0, context, download, ask, cache, onRegions, fresh = false }) => {
     const loaded = await Promise.all(images.map((s) => load(s, download)));
     const failed = loaded.flatMap((v, i) => (v ? [] : [i]));
     const good = loaded.flatMap((v, i) => (v ? [{ ...v, img: i }] : []));
     if (!good.length) return { regions: [], failed, blocked: [] };
+
+    const tall = images.flatMap((s, i) => { const b = loaded[i]?.bitmap, ratio = b ? b.height / b.width : 1; return !s.part && s.url && ratio > 12 ? [{ img: i, ratio }] : []; });
+    if (tall.length) { good.forEach((v) => v.bitmap.close()); return { regions: [], failed: [], blocked: [], tall }; }
 
     const key = await hex(new TextEncoder().encode(JSON.stringify([10, notes, rev, loaded.map((v) => v?.hash)])));
     // fresh: người đọc bấm thử lại phần bị từ chối, nên không lấy bản đã lưu.

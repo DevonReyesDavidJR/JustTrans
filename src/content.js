@@ -3,11 +3,26 @@
   const MT = (globalThis.MT ||= {});
   if (MT.page) return;
 
-  const pages = new Map(); // phần tử ảnh -> trang
+  const pages = new Map(); // khóa -> trang; khóa là phần tử ảnh, hoặc một đoạn của dải ảnh dài
+  const splits = new WeakMap(); // phần tử ảnh -> khóa của từng đoạn
+  const ratios = new Map(); // địa chỉ ảnh -> cao/rộng, do phần nền báo về khi trang chưa tải ảnh đó
   const MAX = 3; // số lượt dịch chạy cùng lúc
   let groups = [];
   let on = false, showing = true, running = 0, limit = MAX, pauseUntil = 0, slowUntil = 0;
   let fatal = null, dirty = true, groupSize = 0, epoch = 0, lastScroll = 0, capturing = false, lastShotKey = '';
+
+  const keysOf = ({ el, url }) => {
+    const ratio = el.naturalWidth >= 200 ? el.naturalHeight / el.naturalWidth : ratios.get(url) || 1;
+    const n = MT.splitCount(ratio);
+    if (n === 1) return [el];
+    if (splits.get(el)?.length !== n) splits.set(el, Array.from({ length: n }, () => ({})));
+    return splits.get(el);
+  };
+  // Vị trí trên màn hình của trang, hoặc của đoạn nếu trang là một đoạn của dải dài.
+  const rectOf = (p) => {
+    const r = p.el.getBoundingClientRect();
+    return p.part ? new DOMRect(r.left, r.top + r.height * p.part[0], r.width, r.height * (p.part[1] - p.part[0])) : r;
+  };
 
   /* ---------- Giao diện ---------- */
   const host = document.createElement('div');
@@ -38,10 +53,10 @@
   const setText = (el, t) => { if (el.textContent !== t) el.textContent = t; };
   const render = () => {
     const list = [...pages.values()];
-    const done = list.filter((p) => p.done).length;
+    const done = list.filter((p) => p.done).length, unit = list.some((p) => p.part) ? 'đoạn' : 'ảnh';
     const wait = Math.ceil((pauseUntil - Date.now()) / 1000);
     setText($('.msg'), !list.length ? 'Không thấy ảnh truyện trên trang này.'
-      : `Đã dịch ${done}/${list.length} ảnh` + (on && wait > 0 ? `, chờ hạn mức ${wait} giây` : on && running ? ', đang dịch…' : ''));
+      : `Đã dịch ${done}/${list.length} ${unit}` + (on && wait > 0 ? `, chờ hạn mức ${wait} giây` : on && running ? ', đang dịch…' : ''));
     setText($('.view'), showing ? 'Xem bản gốc' : 'Xem bản dịch');
     setText($('.run'), on ? 'Dừng' : 'Tiếp tục');
     $('.err').hidden = !fatal;
@@ -64,7 +79,7 @@
     const o = host.getBoundingClientRect();
     for (const p of pages.values()) {
       if (!p.view) continue;
-      const r = p.el.getBoundingClientRect();
+      const r = rectOf(p);
       const seen = r.width > 1 && r.height > 1;
       p.view.hidden = !seen;
       if (!seen) continue;
@@ -132,37 +147,40 @@
   /* ---------- Danh sách ảnh ---------- */
   const drop = (p) => {
     p.view?.remove();
-    pages.delete(p.el);
+    pages.delete(p.key);
     p.group.pages = p.group.pages.filter((q) => q !== p);
   };
 
   const scan = () => {
     dirty = false;
-    const found = MT.findPages();
-    const seen = new Set(found.map((f) => f.el));
+    const found = MT.findPages().flatMap((f) => {
+      const keys = keysOf(f), n = keys.length;
+      return keys.map((key, k) => ({ ...f, key, part: n > 1 ? [k / n, (k + 1) / n] : null }));
+    });
+    const byKey = new Map(found.map((f) => [f.key, f])), els = new Set(found.map((f) => f.el));
     for (const p of [...pages.values()]) {
-      const f = seen.has(p.el) && found.find((x) => x.el === p.el);
-      if (!f) { if (!p.el.isConnected || !MT.imageUrl(p.el)) drop(p); continue; }
+      const f = byKey.get(p.key);
+      if (!f) { if (els.has(p.el) || !p.el.isConnected || !MT.imageUrl(p.el)) drop(p); continue; } // còn ảnh mà mất khóa: ảnh vừa được chia đoạn lại
       if (f.url === p.url) { p.lazy = f.lazy; continue; }
       if (p.lazy) { p.url = f.url; p.lazy = f.lazy; } // cùng một ảnh, vừa được trang tải vào
       else drop(p); // trang thay ảnh khác vào chỗ cũ
     }
     if (!groupSize) {
-      const ratios = found.filter((f) => f.el.naturalWidth >= 200).map((f) => f.el.naturalHeight / f.el.naturalWidth).sort((a, b) => a - b);
-      const mid = ratios[ratios.length >> 1] || 1.5;
+      const sizes = found.filter((f) => f.el.naturalWidth >= 200).map((f) => (f.el.naturalHeight / f.el.naturalWidth) * (f.part ? f.part[1] - f.part[0] : 1)).sort((a, b) => a - b);
+      const mid = sizes[sizes.length >> 1] || 1.5;
       if (found.length) groupSize = Math.max(1, Math.min(6, Math.round(6 / mid)));
     }
     let cur = null;
     for (const f of found) {
-      if (pages.has(f.el)) { cur = null; continue; }
-      const p = { el: f.el, url: f.url, lazy: f.lazy, regions: [], done: false };
+      if (pages.has(f.key)) { cur = null; continue; }
+      const p = { key: f.key, part: f.part, el: f.el, url: f.url, lazy: f.lazy, regions: [], done: false };
       if (!cur || cur.pages.length >= groupSize) { cur = { id: ++epoch, pages: [], state: 'idle', tries: 0, retryAt: 0 }; groups.push(cur); }
       cur.pages.push(p);
       p.group = cur;
-      pages.set(f.el, p);
+      pages.set(f.key, p);
     }
-    const order = new Map(found.map((f, i) => [f.el, i]));
-    const at = (p) => order.get(p.el) ?? p.index ?? 0;
+    const order = new Map(found.map((f, i) => [f.key, i]));
+    const at = (p) => order.get(p.key) ?? p.index ?? 0;
     for (const p of pages.values()) p.index = at(p);
     groups = groups.filter((g) => g.pages.length).sort((a, b) => a.pages[0].index - b.pages[0].index);
   };
@@ -211,7 +229,7 @@
       if (g.state !== 'busy') return;
       for (const [n, p] of batch.entries()) {
         const add = list.filter((x) => x.img === n);
-        if (add.length && pages.get(p.el) === p) {
+        if (add.length && pages.get(p.key) === p) {
           if (p.job !== job) { p.job = job; p.regions = []; } // phần còn sót của lần dịch lỗi trước đó
           p.regions = [...p.regions, ...add].sort((a, b) => a.y - b.y);
           drawPage(p);
@@ -219,14 +237,19 @@
       }
     });
     const i = groups.indexOf(g);
-    const near = (p) => (p && /^https?:/.test(p.url) ? { url: p.url } : null);
-    const images = await Promise.all(batch.map(async (p) => (/^https?:/.test(p.url) && !p.data ? { url: p.url } : { dataUrl: p.data || await fromPage(p.url) || 'x' })));
+    const near = (p) => (p && /^https?:/.test(p.url) ? { url: p.url, part: p.part } : null);
+    const images = await Promise.all(batch.map(async (p) => (/^https?:/.test(p.url) && !p.data ? { url: p.url, part: p.part } : { dataUrl: p.data || await fromPage(p.url) || 'x', part: p.part })));
     const r = await send({ type: 'translate', job, fresh: !!g.fresh, images, prev: near(groups[i - 1]?.pages.at(-1)), next: near(groups[i + 1]?.pages[0]), context: contextBefore(g) });
     parts.delete(job);
     running--;
     if (g.state !== 'busy') return; // đã được yêu cầu dịch lại từ đầu
-    const live = (p) => pages.get(p.el) === p;
-    if (r.ok) {
+    const live = (p) => pages.get(p.key) === p;
+    if (r.ok && r.tall?.length) {
+      // Ảnh chưa tải hóa ra là dải dài: chia đoạn rồi mới dịch.
+      for (const t of r.tall) ratios.set(batch[t.img].url, t.ratio);
+      g.state = 'idle';
+      dirty = true;
+    } else if (r.ok) {
       g.state = 'done';
       g.fresh = false;
       const retry = [];
@@ -266,7 +289,7 @@
     if (capturing || document.hidden || Date.now() - lastScroll < 600) return;
     for (const p of pages.values()) {
       if (!p.shot || !p.el.complete || !p.el.naturalWidth) continue;
-      const r = p.el.getBoundingClientRect();
+      const r = rectOf(p);
       const x = Math.max(0, r.left), y = Math.max(0, r.top);
       const w = Math.min(innerWidth, r.right) - x, h = Math.min(innerHeight, r.bottom) - y;
       if (w < 200 || h < 120) continue;
@@ -282,7 +305,7 @@
         if (!shot.ok) return;
         const t = await send({ type: 'translate', images: [{ dataUrl: shot.dataUrl }], prev: null, next: null, context: contextBefore(p.group) });
         if (!t.ok) { if (!globalError(t)) lastShotKey = key; return; }
-        if (pages.get(p.el) !== p) return;
+        if (pages.get(p.key) !== p) return;
         lastShotKey = key;
         let from = a, to = b;
         for (const q of t.regions) {
@@ -308,7 +331,7 @@
     if (on && Date.now() > pauseUntil) {
       if (limit < MAX && Date.now() > slowUntil) limit = MAX;
       const view = groups.map((g) => {
-        const rs = g.pages.map((p) => [p.el, p.el.getBoundingClientRect()]).filter(([el, r]) => MT.placed(el, r)).map(([, r]) => r);
+        const rs = g.pages.map((p) => [p, rectOf(p)]).filter(([p, r]) => MT.placed(p.el, p.part ? p.el.getBoundingClientRect() : r)).map(([, r]) => r);
         return {
           id: g.id, first: Math.min(...g.pages.map((p) => p.index)), last: Math.max(...g.pages.map((p) => p.index)),
           top: rs.length ? Math.min(...rs.map((r) => r.top)) : null, bottom: rs.length ? Math.max(...rs.map((r) => r.bottom)) : null,
@@ -353,7 +376,7 @@
   // Dùng cho kiểm thử, chỉ thấy được từ extension chứ không thấy được từ trang.
   MT.page = {
     click: (s) => $(s).click(),
-    info: () => ({ on, limit, running, fatal, msg: $('.msg').textContent, pages: [...pages.values()].map((p) => ({ url: p.url, done: p.done, error: p.error, shot: p.shot, regions: p.regions })) }),
+    info: () => ({ on, limit, running, fatal, msg: $('.msg').textContent, pages: [...pages.values()].map((p) => ({ url: p.url, part: p.part, done: p.done, error: p.error, shot: p.shot, regions: p.regions })) }),
     boxes: () => [...layer.querySelectorAll('.t')].map((b) => ({ text: b.textContent, size: parseFloat(b.style.fontSize), over: b.firstChild.offsetHeight > b.clientHeight + 1, shown: b.getClientRects().length > 0 })),
   };
 })();

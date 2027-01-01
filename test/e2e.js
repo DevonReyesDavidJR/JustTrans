@@ -19,6 +19,18 @@ const drawStrips = async (browser) => {
       <div style="position:absolute;left:${120 + (i * 53) % 300}px;top:420px;width:300px;height:460px;border-radius:150px 150px 20px 20px;background:#3b4256"></div>${b(180, 40 + (i * 97) % 360, LINES[i % 8])}${split}`);
     out.push(await p.screenshot({ type: 'png' }));
   }
+  // Như omegascans: 9 trang ghép liền thành một dải.
+  await p.setViewportSize({ width: 800, height: 900 });
+  const jpg = out.slice(8, 17).map((b) => b.toString('base64'));
+  const long = await p.evaluate(async (list) => {
+    const im = await Promise.all(list.map(async (b) => createImageBitmap(await (await fetch('data:image/png;base64,' + b)).blob())));
+    const c = new OffscreenCanvas(im[0].width, im[0].height * im.length), g = c.getContext('2d');
+    im.forEach((m, i) => g.drawImage(m, 0, i * m.height));
+    const u = new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
+    let s = ''; for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i + 32768));
+    return btoa(s);
+  }, jpg);
+  out.long = Buffer.from(long, 'base64');
   await p.close();
   return out;
 };
@@ -34,6 +46,7 @@ const serve = (strips) => new Promise((ok) => {
       r.writeHead(allowed ? 200 : 403, { 'content-type': 'image/png', 'cache-control': 'no-store' });
       return r.end(allowed ? strips[m[2]] : '');
     }
+    if (u.pathname === '/long.png') { hits.push({ path: u.pathname, allowed: true }); r.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'no-store' }); return r.end(strips.long); }
     const port = s.address().port, img = `http://127.0.0.1:${port}`;
     const css = '<!doctype html><meta charset=utf-8><style>body{margin:0;background:#222}.r{width:720px;margin:0 auto}.r img{display:block;width:100%}header{height:80px}</style><header><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></header>';
     const gif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -42,6 +55,7 @@ const serve = (strips) => new Promise((ok) => {
       '/manga/lazy/chapter-1': `<div class=r>${lazy}</div><script>const o=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting&&e.target.dataset.src){e.target.src=e.target.dataset.src;o.unobserve(e.target)}}));document.querySelectorAll('[data-src]').forEach(e=>o.observe(e))</script>`,
       '/manga/deny/chapter-1': `<div class=r>${[0, 1].map((i) => `<img src="${img}/deny/${i}.png">`).join('')}</div>`,
       '/manga/single/chapter-1': `<div class=r><img id=v src="${img}/ref/0.png"></div>`,
+      '/manga/long/chapter-1': `<div class=r><img src="${img}/long.png"><img src="${gif}" data-src="${img}/long.png?2"></div>`,
     }[u.pathname];
     r.writeHead(body ? 200 : 404, { 'content-type': 'text/html' });
     r.end(body ? css + body : '');
@@ -250,6 +264,20 @@ const fakeAI = () => {
     assert.deepEqual(y.pages[0].regions.map((r) => [r.x, r.y, r.vi]), [[early.x, early.y, early.vi]]);
     assert.ok(y.pages.slice(0, 3).every((p) => p.regions.length === 1));
     await sw.evaluate(() => { self.gap = 0; });
+  });
+  await step('dải ảnh rất dài: dịch theo chỗ đang đọc, đủ câu, chỉ tải một lần', async () => {
+    await sw.evaluate(async () => { self.calls.length = 0; await MT.cache.clear(); });
+    const before = srv.hits.length;
+    await page.goto(base + '/long/chapter-1'); await page.waitForTimeout(600); await start(page);
+    const x = await until('đoạn đầu', (i) => i.pages[0]?.part && i.pages[0].done);
+    assert.ok(x.pages.length >= 3, 'dải phải được chia đoạn');
+    assert.ok(await sw.evaluate(() => self.calls.every((c) => c.tiles <= 5)));
+    const y = await until('cả hai dải', (i) => i.pages.length >= 4 && i.pages.every((p) => p.done) && !i.running);
+    assert.equal(y.pages.slice(0, y.pages.length / 2).reduce((n, p) => n + p.regions.length, 0), 9);
+    assert.ok(srv.hits.length - before <= 5, 'tải lại dải quá nhiều lần: ' + (srv.hits.length - before));
+    // Chữ nằm đúng trong bong bóng ở trang cuối của dải.
+    await page.evaluate(() => scrollTo(0, 80 + 7 * 1170)); await page.waitForTimeout(700);
+    await page.screenshot({ path: `${OUT}/long.png` });
   });
   await step('một đoạn bị từ chối: các đoạn khác vẫn dịch, chỉ báo ở ảnh đó, thử lại được', async () => {
     await sw.evaluate(async () => { self.mode = 'block'; self.bad = 0; self.calls.length = 0; await MT.cache.clear(); });

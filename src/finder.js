@@ -42,6 +42,10 @@
       && !(loaded(p.el) && p.el.naturalHeight / p.el.naturalWidth < 0.15));
   };
 
+  // Nhiều trang ghép cả chương thành vài dải rất dài (700 x 30000). Chia mỗi dải thành các đoạn cỡ một nhóm trang,
+  // để dịch theo chỗ đang đọc thay vì gửi cả dải một lượt. Trả về số đoạn.
+  MT.splitCount = (ratio) => (ratio > 9 ? Math.round(ratio / 6) : 1);
+
   // Vị trí chỉ đáng tin khi ảnh đã tải hoặc trang đã chừa sẵn chỗ.
   MT.placed = (el, r) => r.width > 1 && r.height > 1 && (loaded(el) || r.height > r.width * 0.3);
 })();
