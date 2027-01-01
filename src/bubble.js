@@ -89,6 +89,53 @@
     }
   };
 
+  /* AI đôi khi khoanh lệch hẳn khỏi chữ, nhất là theo chiều dọc. Dò các cụm nét trông như chữ ở quanh đó:
+     nếu có cụm đúng cỡ, đúng số ký tự mà ô đang trượt ra ngoài thì trả về ô mới nằm đúng cụm ấy; không chắc thì giữ nguyên. */
+  MT.locate = (data, W, H, box, hint = null, avoid = [], chars = 0) => {
+    if (chars < 2) return box;
+    const est = Math.sqrt((box.w * box.h) / chars);
+    const colors = [];
+    for (const c of [hint, [17, 17, 17], [255, 255, 255]]) if (c && !colors.some((o) => dist(o, c) < 120)) colors.push(c);
+    let best = null;
+    for (const c of colors) {
+      const mask = new Uint8Array(W * H);
+      for (let i = 0; i < mask.length; i++) if (Math.abs(data[i * 4] - c[0]) + Math.abs(data[i * 4 + 1] - c[1]) + Math.abs(data[i * 4 + 2] - c[2]) < 130) mask[i] = 1;
+      const glyphs = blobs(mask, W, H).list.filter((g) => {
+        const w = g.r - g.l + 1, h = g.b - g.t + 1;
+        return g.n >= 8 && h < est * 2.3 && w < est * 5 && g.l > 0 && g.t > 0 && g.r < W - 1 && g.b < H - 1 && g.n > w * h * 0.12;
+      });
+      // Gom các nét đứng gần nhau thành cụm, thử cả dòng sát lẫn dòng giãn rộng.
+      const all = [];
+      for (const gap of [est * 0.8, est * 1.4]) {
+        const groups = [];
+        for (const g of glyphs) {
+          const u = { l: g.l, t: g.t, r: g.r, b: g.b, n: g.b - g.t >= est * 0.3 ? 1 : 0 };
+          for (let k = 0; k < groups.length;) {
+            const o = groups[k];
+            if (o.l > u.r + est || o.r < u.l - est || o.t > u.b + gap || o.b < u.t - gap) { k++; continue; }
+            u.l = Math.min(u.l, o.l); u.t = Math.min(u.t, o.t); u.r = Math.max(u.r, o.r); u.b = Math.max(u.b, o.b); u.n += o.n;
+            groups.splice(k, 1);
+            k = 0;
+          }
+          groups.push(u);
+        }
+        all.push(...groups);
+      }
+      for (const g of all) {
+        const a = { x: g.l, y: g.t, w: g.r - g.l + 1, h: g.b - g.t + 1 };
+        const rw = Math.min(a.w / box.w, box.w / a.w), rh = Math.min(a.h / box.h, box.h / a.h), n = g.n / chars;
+        if (rw < 0.6 || rh < 0.5 || n < 0.5 || n > 4 || avoid.some((o) => MT.overlap(o, a) > 0.3)) continue;
+        const dx = Math.abs(a.x + a.w / 2 - box.x - box.w / 2) / box.w, dy = Math.abs(a.y + a.h / 2 - box.y - box.h / 2) / Math.max(box.h, 100);
+        const score = rw * rh - dx * 0.6 - dy * 0.15;
+        if (!best || score > best.score) best = { a, score };
+      }
+    }
+    if (!best) return box;
+    const { a } = best;
+    const ix = Math.min(a.x + a.w, box.x + box.w) - Math.max(a.x, box.x), iy = Math.min(a.y + a.h, box.y + box.h) - Math.max(a.y, box.y);
+    return ix > 0 && iy > 0 && ix * iy > a.w * a.h * 0.85 ? box : a;
+  };
+
   // data: điểm ảnh RGBA rộng W cao H; box {x,y,w,h} tính bằng điểm ảnh trong vùng đó;
   // hint: màu chữ do AI đoán; avoid: ô chữ của các câu khác, không được lấn sang; chars: số ký tự, để ước lượng cỡ chữ.
   // Chữ trên nền trơn: trả về ô che. Chữ trên tranh: trả thêm patch, ảnh trong suốt chỉ vá đúng chỗ có nét chữ.

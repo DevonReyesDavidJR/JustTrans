@@ -60,7 +60,7 @@
     const good = loaded.flatMap((v, i) => (v ? [{ ...v, img: i }] : []));
     if (!good.length) return { regions: [], failed, blocked: [] };
 
-    const key = await hex(new TextEncoder().encode(JSON.stringify([8, notes, rev, loaded.map((v) => v?.hash)])));
+    const key = await hex(new TextEncoder().encode(JSON.stringify([9, notes, rev, loaded.map((v) => v?.hash)])));
     // fresh: người đọc bấm thử lại phần bị từ chối, nên không lấy bản đã lưu.
     const hit = !fresh && (await cache.get(key));
     if (hit) return { ...(Array.isArray(hit) ? { regions: hit, blocked: [] } : hit), failed, cached: true };
@@ -146,11 +146,18 @@
         const [c] = draw(spans, width, 0, t.y0, width, t.y1 - t.y0);
         return base64(await c.convertToBlob({ type: 'image/jpeg', quality: 0.8 }));
       }));
+      const placed = new Map(), key = (b) => JSON.stringify(b);
       const place = (b) => {
         const t = chunk[b.i], h = t.y1 - t.y0;
-        return { x: b.x * width, y: t.y0 + b.y * h, w: b.w * width, h: b.h * h, c: b.c, src: b.src, vi: b.vi };
+        const box = { x: b.x * width, y: t.y0 + b.y * h, w: b.w * width, h: b.h * h };
+        // Khoanh lệch thì kéo ô về đúng chữ thật nằm gần đó.
+        const mx = box.w * 0.5 + 40, my = Math.max(200, box.h * 1.2);
+        const x0 = Math.round(Math.max(0, box.x - mx)), y0 = Math.round(Math.max(0, box.y - my));
+        const [c, g] = draw(spans, width, x0, y0, Math.round(Math.min(width, box.x + box.w + mx)) - x0, Math.round(Math.min(y, box.y + box.h + my)) - y0);
+        const shift = (o, k) => ({ x: o.x + k * x0, y: o.y + k * y0, w: o.w, h: o.h });
+        const found = MT.locate(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height, shift(box, -1), b.c, [...placed.values()].map((o) => shift(o, -1)), b.src.replace(/\s/g, '').length);
+        return { ...shift(found, 1), c: b.c, src: b.src, vi: b.vi };
       };
-      const placed = new Map(), key = (b) => JSON.stringify(b);
       const same = (b) => { const k = key(b); if (!placed.has(k)) placed.set(k, place(b)); return placed.get(k); };
 
       // Câu vừa về là vẽ ngay. Câu chạm vào phần gối giữa hai đoạn có thể bị cắt cụt nên để lại cho bản đầy đủ.

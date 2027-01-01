@@ -163,3 +163,14 @@ test('chữ trên dải nền hẹp, khoanh lệch dính viền: dải nền và
   }
   assert.ok(bad < 40, `hỏng ${bad} điểm`);
 });
+test('AI khoanh lệch hẳn lên trên: ô được kéo về đúng chữ; đúng chỗ rồi hoặc đã có câu khác nhận thì giữ nguyên', () => {
+  const W = 300, H = 360, d = new Uint8ClampedArray(W * H * 4).fill(255);
+  const dot = (x, y) => d.set([17, 17, 17, 255], (y * W + x) * 4);
+  for (let x = 20; x < 280; x++) for (let k = 0; k < 3; k++) { dot(x, 110 + k); dot(x, 330 + k); } // viền bong bóng
+  for (let row = 0; row < 2; row++) for (let i = 0; i < 6; i++) for (let y = 0; y < 24; y++) for (let x = 0; x < 16; x++) if (x < 5 || y < 5) dot(80 + i * 23 + x, 200 + row * 30 + y);
+  const text = { x: 80, y: 200, w: 131, h: 54 }, off = { x: 78, y: 100, w: 135, h: 56 };
+  assert.deepEqual(MT.locate(d, W, H, off, [17, 17, 17], [], 12), text);
+  const near = { ...off, y: 190 };
+  assert.equal(MT.locate(d, W, H, near, null, [], 12), near);
+  assert.equal(MT.locate(d, W, H, off, null, [text], 12), off);
+});
