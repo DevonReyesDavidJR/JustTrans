@@ -120,8 +120,9 @@
     if (p.error) {
       const b = document.createElement('button');
       b.className = 'again';
-      b.textContent = p.error === 'blocked' ? 'AI từ chối ảnh này. Thử lại' : 'Chưa dịch được. Thử lại';
-      b.onclick = () => { p.group.state = 'idle'; p.group.tries = 0; for (const q of p.group.pages) { q.error = null; drawPage(q); } tick(); };
+      b.textContent = p.error === 'blocked' ? (p.regions.length ? 'AI từ chối một phần ảnh này. Thử lại' : 'AI từ chối ảnh này. Thử lại') : 'Chưa dịch được. Thử lại';
+      if (p.reason) b.title = 'Gemini báo: ' + p.reason;
+      b.onclick = () => { p.group.state = 'idle'; p.group.tries = 0; p.group.fresh = true; for (const q of p.group.pages) { q.error = null; drawPage(q); } tick(); };
       p.view.append(b);
     }
     layer.append(p.view);
@@ -220,18 +221,22 @@
     const i = groups.indexOf(g);
     const near = (p) => (p && /^https?:/.test(p.url) ? { url: p.url } : null);
     const images = await Promise.all(batch.map(async (p) => (/^https?:/.test(p.url) && !p.data ? { url: p.url } : { dataUrl: p.data || await fromPage(p.url) || 'x' })));
-    const r = await send({ type: 'translate', job, images, prev: near(groups[i - 1]?.pages.at(-1)), next: near(groups[i + 1]?.pages[0]), context: contextBefore(g) });
+    const r = await send({ type: 'translate', job, fresh: !!g.fresh, images, prev: near(groups[i - 1]?.pages.at(-1)), next: near(groups[i + 1]?.pages[0]), context: contextBefore(g) });
     parts.delete(job);
     running--;
     if (g.state !== 'busy') return; // đã được yêu cầu dịch lại từ đầu
     const live = (p) => pages.get(p.el) === p;
     if (r.ok) {
       g.state = 'done';
+      g.fresh = false;
       const retry = [];
       for (const [n, p] of batch.entries()) {
         if (!live(p)) continue;
         if (r.failed.includes(n)) { retry.push(p); continue; }
         p.regions = r.regions.filter((x) => x.img === n);
+        const no = (r.blocked || []).find((x) => x.img === n);
+        p.error = no ? 'blocked' : null;
+        p.reason = no?.reason;
         p.done = true;
         drawPage(p);
       }

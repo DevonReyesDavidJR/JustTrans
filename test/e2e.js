@@ -80,6 +80,12 @@ const fakeAI = () => {
       flush(); i++;
     }
     await new Promise((r) => setTimeout(r, 300));
+    // Chế độ 'block': đoạn tranh có dấu riêng (self.bad) làm cả lượt bị từ chối.
+    if (self.mode === 'block') {
+      const sums = body.contents[0].parts.filter((p) => p.inlineData).map((p) => p.inlineData.data.length);
+      self.bad ||= sums[1];
+      if (sums.includes(self.bad)) return new Response('data: {"candidates":[{"finishReason":"PROHIBITED_CONTENT"}]}\n\n');
+    }
     // Trả về theo luồng như Gemini: hồ sơ trước, rồi từng câu cách nhau self.gap mili giây.
     const say = (text) => new TextEncoder().encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] })}\r\n\r\n`);
     const gap = self.gap || 0;
@@ -243,6 +249,23 @@ const fakeAI = () => {
     assert.deepEqual(y.pages[0].regions.map((r) => [r.x, r.y, r.vi]), [[early.x, early.y, early.vi]]);
     assert.ok(y.pages.slice(0, 3).every((p) => p.regions.length === 1));
     await sw.evaluate(() => { self.gap = 0; });
+  });
+  await step('một đoạn bị từ chối: các đoạn khác vẫn dịch, chỉ báo ở ảnh đó, thử lại được', async () => {
+    await sw.evaluate(async () => { self.mode = 'block'; self.bad = 0; self.calls.length = 0; await MT.cache.clear(); });
+    await page.goto(base + '/lazy/chapter-1'); await page.waitForTimeout(400); await start(page);
+    const x = await until('dịch', (i) => i.pages.slice(0, 7).every((p) => p.done) && !i.running);
+    const bad = x.pages.filter((p) => p.error === 'blocked').length, ok = x.pages.slice(0, 7).filter((p) => p.regions.length).length;
+    assert.ok(bad >= 1 && bad <= 2 && ok >= 5, `bị từ chối ${bad}, có chữ ${ok}`);
+    await page.screenshot({ path: `${OUT}/blocked.png` });
+    // Mở lại chương: không gọi AI lại cho phần đã biết là bị từ chối.
+    const n = await sw.evaluate(() => self.calls.length);
+    await page.goto(base + '/lazy/chapter-1'); await page.waitForTimeout(400); await start(page);
+    const y = await until('đọc lại', (i) => i.pages.slice(0, 7).every((p) => p.done) && !i.running);
+    assert.equal(y.pages.filter((p) => p.error).length, bad);
+    assert.equal(await sw.evaluate(() => self.calls.length), n);
+    await sw.evaluate(() => { self.mode = 'ok'; });
+    await ask('click', '.again');
+    await until('thử lại', (i) => i.pages.slice(0, 7).every((p) => p.done && !p.error) && !i.running);
   });
   await step('cửa sổ extension và phần cài đặt', async () => {
     await page.goto(base + '/single/chapter-1');

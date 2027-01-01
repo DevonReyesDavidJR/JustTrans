@@ -54,15 +54,16 @@
 
   // onRegions: nhận từng ô chữ ngay khi AI đọc xong; kết quả trả về mới là bản đầy đủ.
   // images: [{url} | {dataUrl}]; prev/next: ảnh liền kề, chỉ tải khi mép nhóm cắt ngang tranh.
-  MT.translateBatch = async ({ images, prev, next, notes = '', rev = 0, context, download, ask, cache, onRegions }) => {
+  MT.translateBatch = async ({ images, prev, next, notes = '', rev = 0, context, download, ask, cache, onRegions, fresh = false }) => {
     const loaded = await Promise.all(images.map((s) => load(s, download)));
     const failed = loaded.flatMap((v, i) => (v ? [] : [i]));
     const good = loaded.flatMap((v, i) => (v ? [{ ...v, img: i }] : []));
-    if (!good.length) return { regions: [], failed };
+    if (!good.length) return { regions: [], failed, blocked: [] };
 
     const key = await hex(new TextEncoder().encode(JSON.stringify([8, notes, rev, loaded.map((v) => v?.hash)])));
-    const hit = await cache.get(key);
-    if (hit) return { regions: hit, failed, cached: true };
+    // fresh: người đọc bấm thử lại phần bị từ chối, nên không lấy bản đã lưu.
+    const hit = !fresh && (await cache.get(key));
+    if (hit) return { ...(Array.isArray(hit) ? { regions: hit, blocked: [] } : hit), failed, cached: true };
 
     const width = Math.min(MAX_W, Math.max(...good.map((v) => v.bitmap.width)));
     let y = 0;
@@ -129,7 +130,18 @@
       return out;
     };
 
-    const parts = await Promise.all(chunks.map(async (chunk) => {
+    // Một đoạn bị AI từ chối làm hỏng cả lượt: chia đôi rồi gửi lại cho tới khi chỉ còn bỏ đúng đoạn đó.
+    // Lượt gửi lại không kèm thoại phía trước, vì chính phần thoại ấy cũng có thể là thứ bị chặn.
+    const refused = [];
+    const translate = async (chunk, context) => {
+      try { return await once(chunk, context); } catch (e) {
+        if (e.kind !== 'blocked') throw e;
+        if (chunk.length === 1) { refused.push({ ...chunk[0], reason: e.message }); return []; }
+        const half = chunk.length >> 1;
+        return (await Promise.all([chunk.slice(0, half), chunk.slice(half)].map((c) => translate(c, [])))).flat();
+      }
+    };
+    const once = async (chunk, context) => {
       const data = await Promise.all(chunk.map(async (t) => {
         const [c] = draw(spans, width, 0, t.y0, width, t.y1 - t.y0);
         return base64(await c.convertToBlob({ type: 'image/jpeg', quality: 0.8 }));
@@ -139,13 +151,13 @@
         return { x: b.x * width, y: t.y0 + b.y * h, w: b.w * width, h: b.h * h, c: b.c, src: b.src, vi: b.vi };
       };
       const placed = new Map(), key = (b) => JSON.stringify(b);
-      const once = (b) => { const k = key(b); if (!placed.has(k)) placed.set(k, place(b)); return placed.get(k); };
+      const same = (b) => { const k = key(b); if (!placed.has(k)) placed.set(k, place(b)); return placed.get(k); };
 
       // Câu vừa về là vẽ ngay. Câu chạm vào phần gối giữa hai đoạn có thể bị cắt cụt nên để lại cho bản đầy đủ.
       const seen = [];
       let queue = Promise.resolve();
       const onBox = (raw) => {
-        const b = once(raw), own = chunk[raw.i];
+        const b = same(raw), own = chunk[raw.i];
         if (seen.some((o) => MT.overlap(o, b) > 0.5)) return;
         seen.push(b);
         if (tiles.some((t) => t !== own && t.y0 < b.y + b.h && t.y1 > b.y)) return;
@@ -153,13 +165,19 @@
       };
       const boxes = await ask({ tiles: data, notes, context, onBox: onRegions && onBox });
       await queue;
-      return boxes.map(once);
-    }));
+      return boxes.map(same);
+    };
+    const parts = await Promise.all(chunks.map((c) => translate(c, context)));
 
     const unique = MT.dedupe(parts.flat());
     const regions = await toRegions(unique, unique);
+    // Ảnh nào có phần bị từ chối: [{img, reason}]
+    const blocked = spans.filter((s) => s.img >= 0).flatMap((s) => {
+      const t = refused.find((v) => Math.min(v.y1, s.y0 + s.h) - Math.max(v.y0, s.y0) > 40);
+      return t ? [{ img: s.img, reason: t.reason }] : [];
+    });
     for (const s of spans) s.bitmap.close();
-    if (!failed.length) await cache.set(key, regions);
-    return { regions, failed };
+    if (!failed.length) await cache.set(key, blocked.length ? { regions, blocked } : regions);
+    return { regions, failed, blocked };
   };
 })();

@@ -100,3 +100,9 @@ test('mô hình vừa quá tải thì lượt sau gọi mô hình kia trước, 
   assert.deepEqual((await run([ok([item])], { busy, now: () => 60000 })).models, [A]);
   assert.deepEqual((await run([{ status: 503, body: {} }, ok([item])], { busy, now: () => 2000 })).models, [B, A]);
 });
+test('tắt mọi bộ lọc Gemini cho tắt; khi bị chặn thì nêu lý do', async () => {
+  const s = MT.buildBody({ tiles: [] }).safetySettings;
+  assert.ok(s.length === 4 && s.every((x) => x.threshold === 'OFF'));
+  const no = () => ok([], { finishReason: 'PROHIBITED_CONTENT' });
+  assert.equal((await run([no(), no()])).err.message, 'PROHIBITED_CONTENT');
+});

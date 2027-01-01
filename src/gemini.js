@@ -56,8 +56,10 @@
     return {
       contents: [{ parts }],
       generationConfig: { responseMimeType: 'application/json', responseSchema: schema(study) },
+      // Truyện đầy lời dọa giết, chửi mắng, máu me, cảnh tình cảm: để bộ lọc bật thì thoại bình thường cũng bị chặn.
+      // Đây là toàn bộ các mục Gemini cho tắt; lớp chặn cố định của Google (PROHIBITED_CONTENT) vẫn còn.
       safetySettings: ['HARASSMENT', 'HATE_SPEECH', 'SEXUALLY_EXPLICIT', 'DANGEROUS_CONTENT']
-        .map((c) => ({ category: 'HARM_CATEGORY_' + c, threshold: 'BLOCK_ONLY_HIGH' })),
+        .map((c) => ({ category: 'HARM_CATEGORY_' + c, threshold: 'OFF' })),
     };
   };
 
@@ -100,9 +102,9 @@
   };
 
   MT.parseReply = (reply, count) => {
-    if (reply.promptFeedback?.blockReason) throw new MT.ApiError('blocked');
+    if (reply.promptFeedback?.blockReason) throw new MT.ApiError('blocked', reply.promptFeedback.blockReason);
     const cand = reply.candidates?.[0];
-    if (/SAFETY|PROHIBITED|RECITATION|BLOCKLIST|SPII/.test(cand?.finishReason || '')) throw new MT.ApiError('blocked');
+    if (/SAFETY|PROHIBITED|RECITATION|BLOCKLIST|SPII/.test(cand?.finishReason || '')) throw new MT.ApiError('blocked', cand.finishReason);
     let items;
     try { items = JSON.parse(cand.content.parts.filter((p) => !p.thought).map((p) => p.text || '').join('')); } catch { throw new MT.ApiError('format'); }
     const profile = cleanProfile(items?.profile);
