@@ -171,7 +171,7 @@ const fakeAI = () => {
     const done = i.pages.filter((p) => p.done).length;
     assert.ok(done >= 7 && done <= 14, 'đã dịch ' + done);
     assert.ok(srv.hits.filter((h) => h.path.startsWith('/ref')).every((h) => h.allowed), 'thiếu Referer');
-    assert.ok(await sw.evaluate(() => self.calls.every((c) => c.tiles <= 5)));
+    assert.ok(await sw.evaluate(() => self.calls.every((c) => c.tiles <= 10)));
   });
   await step('bong bóng vắt qua hai ảnh chỉ có một ô chữ', async () => {
     const { pages } = await ask('info');
@@ -190,12 +190,15 @@ const fakeAI = () => {
     assert.ok(b.some((x) => x.shown));
   });
   await step('quá nhanh thì chờ rồi tự chạy tiếp', async () => {
-    await sw.evaluate(() => { self.mode = 'rate'; });
+    await sw.evaluate(async () => { self.mode = 'rate'; await MT.cache.clear(); });
+    await page.goto(base + '/lazy/chapter-1'); await page.waitForTimeout(400); await start(page);
     await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
     const i = await until('chờ', (x) => /chờ hạn mức/.test(x.msg));
     assert.equal(i.limit, 1); assert.ok(i.on);
     await sw.evaluate(() => { self.mode = 'ok'; });
     await until('chạy lại', (x) => x.pages.at(-1).done, 25000);
+    await page.evaluate(() => scrollTo(0, 0));
+    await until('đầu chương', (x) => x.pages.every((p) => p.done) && !x.running, 25000);
   });
   await step('đọc lại chương không gọi AI', async () => {
     const before = await sw.evaluate(() => self.calls.length);
@@ -304,7 +307,8 @@ const fakeAI = () => {
     const x = await until('đoạn đầu', (i) => i.pages[0]?.part && i.pages[0].done);
     assert.ok(await sw.evaluate(() => self.calls.every((c) => c.text.includes('Ha&Na is his GIOITHIEU7'))), 'thiếu lời giới thiệu');
     assert.ok(x.pages.length >= 3, 'dải phải được chia đoạn');
-    assert.ok(await sw.evaluate(() => self.calls.every((c) => c.tiles <= 5)));
+    assert.ok(await sw.evaluate(() => self.calls.every((c) => c.tiles <= 10)));
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
     const y = await until('cả hai dải', (i) => i.pages.length >= 4 && i.pages.every((p) => p.done) && !i.running);
     assert.equal(y.pages.slice(0, y.pages.length / 2).reduce((n, p) => n + p.regions.length, 0), 9);
     assert.ok(srv.hits.length - before <= 5, 'tải lại dải quá nhiều lần: ' + (srv.hits.length - before));

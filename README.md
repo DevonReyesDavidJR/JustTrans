@@ -1,6 +1,6 @@
 # JustTrans
 
-Dịch lời thoại trong tranh manhwa (tiếng Hàn, tiếng Anh) sang tiếng Việt ngay trên trang, dùng Gemini Flash-Lite.
+Dịch lời thoại trong tranh manhwa (tiếng Hàn, tiếng Anh) sang tiếng Việt ngay trên trang, dùng Gemini Flash-Lite. Khi hai mô hình Flash-Lite hết lượt miễn phí trong ngày, extension tự chuyển sang Gemma 4 (có hạn mức riêng, chậm hơn).
 
 ## Cài đặt
 1. Giải nén vào một thư mục cố định. Xóa thư mục là extension ngừng chạy.

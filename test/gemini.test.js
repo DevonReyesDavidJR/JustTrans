@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 require('../src/gemini.js');
 const MT = globalThis.MT;
-const [A, B] = MT.MODELS;
+const [A, B, C, D] = MT.MODELS;
 const ok = (items, extra) => ({ status: 200, body: { candidates: [{ content: { parts: [{ text: typeof items === 'string' ? items : JSON.stringify(items) }] }, ...extra }] } });
 const item = { i: 0, box: [100, 200, 300, 400], src: '안녕', vi: 'Xin\nchào' };
 const e429 = (quotaId) => ({ status: 429, body: { error: { message: 'q', details: [{ violations: [{ quotaId }] }, { retryDelay: '12s' }] } } });
@@ -48,7 +48,11 @@ test('hết hạn mức ngày: nhớ để không gọi lại', async () => {
   assert.deepEqual(Object.keys(exhausted), [A]);
   assert.deepEqual(r.out, []);
   assert.deepEqual((await run([ok([])], { exhausted })).models, [B]);
-  assert.equal((await run([e429('PerDay')], { exhausted })).err.kind, 'quota');
+  // Hai mô hình chính hết lượt: chuyển sang Gemma; tất cả cùng hết thì mới báo hết lượt.
+  const g = await run([e429('PerDay'), ok([item])], { exhausted });
+  assert.deepEqual([g.models, g.out.length], [[B, C], 1]);
+  assert.equal((await run([e429('PerDay'), e429('PerDay')], { exhausted })).err.kind, 'quota');
+  assert.deepEqual(Object.keys(exhausted), [A, B, C, D]);
 });
 test('một mô hình hết ngày, mô hình kia quá nhanh: chờ chứ không dừng', async () =>
   assert.equal((await run([e429('PerDay'), e429('PerMinute')])).err.kind, 'rate'));

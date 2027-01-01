@@ -89,17 +89,63 @@
     }
   };
 
-  /* AI đôi khi khoanh lệch hẳn khỏi chữ, nhất là theo chiều dọc. Dò các cụm nét trông như chữ ở quanh đó:
-     nếu có cụm đúng cỡ, đúng số ký tự mà ô đang trượt ra ngoài thì trả về ô mới nằm đúng cụm ấy; không chắc thì giữ nguyên. */
-  MT.locate = (data, W, H, box, hint = null, avoid = [], chars = 0) => {
-    if (chars < 2) return box;
-    const est = Math.sqrt((box.w * box.h) / chars);
-    const colors = [];
-    for (const c of [hint, [17, 17, 17], [255, 255, 255]]) if (c && !colors.some((o) => dist(o, c) < 120)) colors.push(c);
+  // Chữ thật thì các nét xếp thẳng hàng: phần nét có đầu hoặc chân ngang với ít nhất hai nét khác gần đó.
+  const aligned = (glyphs, est) => {
+    const big = glyphs.filter((g) => g.b - g.t >= est * 0.3), tol = Math.max(2, est * 0.14), need = Math.min(2, big.length - 1);
+    if (big.length < 2) return 0;
+    return big.filter((g) => big.filter((o) => o !== g && Math.abs(o.l - g.l) < est * 6 && (Math.abs(o.b - g.b) <= tol || Math.abs(o.t - g.t) <= tol)).length >= need).length / big.length;
+  };
+  // Nền xen giữa các nét có gần như một màu không (0..1).
+  const flatness = (data, W, H, ink, u) => {
+    const bins = new Map(), free = [];
+    for (let y = u.t; y <= u.b; y++) for (let x = u.l; x <= u.r; x++) {
+      const i = y * W + x;
+      let near = false;
+      for (let dy = -3; dy <= 3 && !near; dy += 3) for (let dx = -3; dx <= 3; dx += 3) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < W && Y < H && ink[Y * W + X]) { near = true; break; } }
+      if (near) continue;
+      free.push(i);
+      const k = ((data[i * 4] >> 5) << 6) | ((data[i * 4 + 1] >> 5) << 3) | (data[i * 4 + 2] >> 5), e = bins.get(k) || [0, 0, 0, 0];
+      for (let c = 0; c < 3; c++) e[c] += data[i * 4 + c];
+      e[3]++; bins.set(k, e);
+    }
+    const top = mode(bins, () => true);
+    if (!top) return 0;
+    const m = mean(top);
+    return free.filter((i) => Math.abs(data[i * 4] - m[0]) + Math.abs(data[i * 4 + 1] - m[1]) + Math.abs(data[i * 4 + 2] - m[2]) < 80).length / free.length;
+  };
+
+  /* AI đôi khi khoanh lệch hẳn khỏi chữ, có khi cả nửa màn hình. Dò các cụm nét trông như chữ:
+     cụm nào đúng cỡ, đúng số ký tự thì trả về ô nằm đúng cụm ấy, kèm sure = true. Không thấy thì trả lại ô cũ.
+     far: dò cả vùng rộng, nên chỉ nhận cụm chắc chắn là chữ (thẳng hàng, trên nền một màu). */
+  MT.locate = (data, W, H, box, hint = null, avoid = [], chars = 0, opts = {}) => {
+    if (chars < 2 || (opts.far && chars < 4)) return box;
+    const est = Math.sqrt((box.w * box.h) / chars), base = [];
+    const join = (list, c) => { if (c && !list.some((o) => dist(o, c) < 120)) list.push(c); return list; };
+    for (const c of [hint, [17, 17, 17], [255, 255, 255]]) join(base, c);
+    const first = seek(data, W, H, box, base, avoid, chars, est, opts);
+    if (first.sure) return first;
+    // Chưa chắc thì thử thêm những màu hay gặp ngay trong ô: AI không phải lúc nào cũng báo đúng màu chữ.
+    if (!opts.far) {
+      const seen = new Map();
+      for (let y = Math.max(0, Math.round(box.y)); y < Math.min(H, box.y + box.h); y++) for (let x = Math.max(0, Math.round(box.x)); x < Math.min(W, box.x + box.w); x++) {
+        const i = (y * W + x) * 4, k = ((data[i] >> 5) << 6) | ((data[i + 1] >> 5) << 3) | (data[i + 2] >> 5), e = seen.get(k) || [0, 0, 0, 0];
+        e[0] += data[i]; e[1] += data[i + 1]; e[2] += data[i + 2]; e[3]++; seen.set(k, e);
+      }
+      const extra = [];
+      for (const e of [...seen.values()].filter((e) => e[3] > box.w * box.h * 0.04).sort((p, q) => q[3] - p[3]).slice(0, 5)) if (!base.some((o) => dist(o, mean(e)) < 120)) join(extra, mean(e));
+      const r = extra.length ? seek(data, W, H, box, extra, avoid, chars, est, opts) : first;
+      if (r.sure && MT.overlap(r, box) > 0.3) return r;
+    }
+    // Cỡ chữ suy từ diện tích ô; AI khoanh rộng hay hẹp quá thì suy sai, nên thử thêm cỡ khác.
+    for (const k of [0.7, 1.4]) { const r = seek(data, W, H, box, base, avoid, chars, est * k, opts); if (r.bubble) return r; }
+    return first;
+  };
+  const seek = (data, W, H, box, colors, avoid, chars, est, { far = false, latin = false }) => {
     let best = null;
     for (const c of colors) {
       const mask = new Uint8Array(W * H);
       for (let i = 0; i < mask.length; i++) if (Math.abs(data[i * 4] - c[0]) + Math.abs(data[i * 4 + 1] - c[1]) + Math.abs(data[i * 4 + 2] - c[2]) < 130) mask[i] = 1;
+      const ink = Uint8Array.from(mask);
       const glyphs = blobs(mask, W, H).list.filter((g) => {
         const w = g.r - g.l + 1, h = g.b - g.t + 1;
         return g.n >= 8 && h < est * 2.3 && w < est * 5 && g.l > 0 && g.t > 0 && g.r < W - 1 && g.b < H - 1 && g.n > w * h * 0.12;
@@ -109,11 +155,11 @@
       for (const gap of [est * 0.8, est * 1.4]) {
         const groups = [];
         for (const g of glyphs) {
-          const u = { l: g.l, t: g.t, r: g.r, b: g.b, n: g.b - g.t >= est * 0.3 ? 1 : 0 };
+          const u = { l: g.l, t: g.t, r: g.r, b: g.b, n: g.b - g.t >= est * 0.3 ? 1 : 0, of: [g] };
           for (let k = 0; k < groups.length;) {
             const o = groups[k];
             if (o.l > u.r + est || o.r < u.l - est || o.t > u.b + gap || o.b < u.t - gap) { k++; continue; }
-            u.l = Math.min(u.l, o.l); u.t = Math.min(u.t, o.t); u.r = Math.max(u.r, o.r); u.b = Math.max(u.b, o.b); u.n += o.n;
+            u.l = Math.min(u.l, o.l); u.t = Math.min(u.t, o.t); u.r = Math.max(u.r, o.r); u.b = Math.max(u.b, o.b); u.n += o.n; u.of.push(...o.of);
             groups.splice(k, 1);
             k = 0;
           }
@@ -121,19 +167,47 @@
         }
         all.push(...groups);
       }
-      for (const g of all) {
+      // Mảnh viền bong bóng đứng lẻ ở hai đầu, không thẳng hàng với nét nào: bỏ khỏi cụm.
+      const trim = (g) => {
+        if (g.of.length < 5) return g;
+        const tol = Math.max(2, est * 0.14);
+        const keep = g.of.filter((o) => {
+          if (o.b - o.t < est * 0.3) return true;
+          const rest = g.of.filter((v) => v !== o), alone = !rest.some((v) => Math.abs(v.b - o.b) <= tol || Math.abs(v.t - o.t) <= tol);
+          return !(alone && (o.l > Math.max(...rest.map((v) => v.r)) || o.r < Math.min(...rest.map((v) => v.l))));
+        });
+        return keep.length === g.of.length ? g : { of: keep, n: g.n - (g.of.length - keep.length), l: Math.min(...keep.map((v) => v.l)), r: Math.max(...keep.map((v) => v.r)), t: Math.min(...keep.map((v) => v.t)), b: Math.max(...keep.map((v) => v.b)) };
+      };
+      for (const g of all.map(trim)) {
         const a = { x: g.l, y: g.t, w: g.r - g.l + 1, h: g.b - g.t + 1 };
         const rw = Math.min(a.w / box.w, box.w / a.w), rh = Math.min(a.h / box.h, box.h / a.h), n = g.n / chars;
-        if (rw < 0.6 || rh < 0.5 || n < 0.5 || n > 4 || avoid.some((o) => MT.overlap(o, a) > 0.3)) continue;
+        if (rw < 0.5 || rh < 0.3 || n < 0.5 || n > (latin ? 2 : 4) || avoid.some((o) => MT.overlap(o, a) > 0.3)) continue;
+        const line = aligned(g.of, est), flat = line > 0.55 ? flatness(data, W, H, ink, g) : 0, text = line >= 0.75 && flat >= 0.78;
+        // Dò xa thì không nhận một dòng lẻ của đoạn khác.
+        if (far && all.some((o) => o !== g && o.n > g.n * 1.5 && o.l <= g.l && o.r >= g.r && o.t <= g.t && o.b >= g.b)) continue;
+        if (!text && (far || rw < 0.6 || rh < 0.5)) continue;
         const dx = Math.abs(a.x + a.w / 2 - box.x - box.w / 2) / box.w, dy = Math.abs(a.y + a.h / 2 - box.y - box.h / 2) / Math.max(box.h, 100);
-        const score = rw * rh - dx * 0.6 - dy * 0.15;
-        if (!best || score > best.score) best = { a, score };
+        const fit = latin ? 1 - Math.min(1, Math.abs(Math.log(n))) : 0.5; // chữ Latinh: mỗi chữ cái gần như đúng một nét
+        const score = rw * rh + fit * 0.5 + (text ? 0.5 : 0) - dx * 0.6 - dy * (far ? 0.06 : 0.15);
+        if (!best || score > best.score) best = { a, score, sure: text || line >= (latin && g.n < 6 ? 0.85 : 0.6), bubble: text, c, ink, g };
       }
     }
     if (!best) return box;
-    const { a } = best;
+    const { a, sure, bubble } = best;
+    // Màu mực thật: trung bình của nửa số điểm khác nền nhất trong các nét, để bỏ phần rìa nhòe.
+    const inkOf = () => {
+      const on = [], back = [0, 0, 0, 0];
+      for (let y = best.g.t; y <= best.g.b; y++) for (let x = best.g.l; x <= best.g.r; x++) { const i = y * W + x, p = [data[i * 4], data[i * 4 + 1], data[i * 4 + 2]]; if (best.ink[i]) on.push(p); else { for (let c = 0; c < 3; c++) back[c] += p[c]; back[3]++; } }
+      const m = back[3] ? mean(back) : [255, 255, 255];
+      on.sort((p, q) => dist(q, m) - dist(p, m));
+      const top = on.slice(0, Math.max(1, on.length >> 1));
+      return [0, 1, 2].map((c) => Math.round(top.reduce((n, p) => n + p[c], 0) / top.length));
+    };
+    const more = sure ? { sure, bubble, ink: bubble ? inkOf() : null } : null;
     const ix = Math.min(a.x + a.w, box.x + box.w) - Math.max(a.x, box.x), iy = Math.min(a.y + a.h, box.y + box.h) - Math.max(a.y, box.y);
-    return ix > 0 && iy > 0 && ix * iy > a.w * a.h * 0.85 ? box : a;
+    if (bubble) return { ...a, ...more };
+    if (ix > 0 && iy > 0 && ix * iy > a.w * a.h * 0.85) return !sure ? box : { ...(box.w * box.h < a.w * a.h * 1.8 ? box : a), ...more };
+    return { ...a, ...more };
   };
 
   // data: điểm ảnh RGBA rộng W cao H; box {x,y,w,h} tính bằng điểm ảnh trong vùng đó;
@@ -191,7 +265,7 @@
       }
       return best && best.score > 0.02 ? best.c : null;
     };
-    let ink = pickInk();
+    let ink = pickInk() || box.ink;
     if (!ink) { const e = (hint && mode(histogram(12), (c) => dist(c, hint) < 130)) || mode(histogram(8), (c) => dist(c, main) > 150); ink = e && mean(e); }
     // Nét mảnh bị nhòe vào nền: lấy phần đậm nhất của nét làm màu chữ.
     const pure = (c) => {
@@ -246,6 +320,9 @@
     const gx = lineH * 0.7, gy = lineH * 0.6;
     // AI thường khoanh hụt không quá một dòng hoặc hai ký tự; xa hơn thế là nét vẽ của tranh.
     const reachX = lineH * 2.6, reachY = lineH * 1.8;
+    // Dò đã tìm trọn cụm chữ thì không lan ra ngoài cụm nữa: gần đó chỉ còn viền bong bóng.
+    const edge = Math.max(4, lineH * 0.35);
+    if (box.bubble) left = left.filter((c) => c.l >= start.l - edge && c.r <= start.r + edge && c.t >= start.t - edge && c.b <= start.b + edge);
     left = left.filter((c) => c.l > start.l - reachX && c.r < start.r + reachX && c.t > start.t - reachY && c.b < start.b + reachY);
     for (let more = true; more;) {
       more = false;
@@ -256,6 +333,12 @@
         return false;
       });
     }
+
+    /* Chỗ này có thật là chữ không? Dò đã chắc (box.sure) thì thôi; nếu không thì các nét gom được phải đủ số và thẳng hàng.
+       Không phải chữ mà vẫn xóa thì hỏng tranh, nên khi đó giữ nguyên tranh, chỉ viết bản dịch đè lên. */
+    const got0 = all.filter((c) => picked.has(c.id));
+    const mass = got0.reduce((n, c) => n + c.n, 0) < box.w * box.h * 0.9; // nét chữ không thể phủ gần kín cả ô
+    const real = mass && (box.sure || !chars || (got0.length >= Math.max(1, chars * 0.35) && (chars < 4 || got0.filter((c) => c.b - c.t >= lineH * 0.3).length < 3 ? got0.length <= chars * 5 : aligned(got0, lineH) >= 0.6)));
 
     // Bỏ phần thừa của ô AI khoanh: thu từng mép vào tới nét chữ đầu tiên.
     if (picked.size) {
@@ -338,16 +421,18 @@
         for (let c = 0; c < 3; c++) rgb[k * 3 + c] = data[i * 4 + c];
         // Nét chữ dính liền với nét vẽ cùng màu: vẫn xóa phần nằm trong ô AI khoanh.
         const inStart = x + X0 >= Math.max(L, start.l) && x + X0 <= Math.min(R, start.r) && y + Y0 >= Math.max(T, start.t) && y + Y0 <= Math.min(B, start.b);
-        if (picked.has(label[i]) || (inStart && inkMask[i])) { hole[k] = 1; n++; }
+        if (real && (picked.has(label[i]) || (inStart && inkMask[i]))) { hole[k] = 1; n++; }
       }
       // Không nhận ra nét chữ nào: phủ một lớp mờ, vẫn nhìn xuyên qua được, thay vì xóa.
-      const veil = n < box.w * box.h * 0.03;
+      // Vùng xóa rộng hơn cả ô chữ thì chắc chắn đã nhầm nền hay tranh là chữ.
+      if (n > box.w * box.h * 1.1) { hole.fill(0); n = 0; }
+      const veil = real && n > 0 && n < box.w * box.h * 0.03;
       if (veil) for (let y = Math.max(Y0, start.t); y <= Math.min(Y1, start.b); y++) for (let x = Math.max(X0, start.l); x <= Math.min(X1, start.r); x++) hole[(y - Y0) * w + x - X0] = 1;
       const tight = dilate(hole, w, h, 3);
       hole = dilate(hole, w, h, pad);
       /* Nền trơn ngay sau chữ thì giữ nguyên, chỉ xóa nét chữ và phần nhòe của nó; nhờ vậy dải nền hẹp và viền khung không bị xóa lây. */
       let plain = false, dirty = null; // dirty: điểm khác màu nền, không được lấy làm màu vá
-      if (!veil) {
+      if (real && !veil) {
         const bins = new Map();
         let free = 0;
         const each = (fn) => { for (let y = Math.max(0, T - Y0); y <= Math.min(h - 1, B - Y0); y++) for (let x = Math.max(0, L - X0); x <= Math.min(w - 1, R - X0); x++) if (!tight[y * w + x]) fn(x + X0, y + Y0); };
@@ -399,7 +484,7 @@
       for (let k = 0; k < hole.length; k++) if (alpha[k]) { px4[k * 4] = rgb[k * 3]; px4[k * 4 + 1] = rgb[k * 3 + 1]; px4[k * 4 + 2] = rgb[k * 3 + 2]; px4[k * 4 + 3] = veil ? alpha[k] * 0.6 : alpha[k]; }
       patch = { x: X0, y: Y0, w, h, data: px4 };
     }
-    const out = { box: { x: l, y: t, w: r - l + 1, h: b - t + 1 }, bg: pick.bg.map(Math.round), fg, solid, mid: (T + B) / 2, size: (est || lineH) * 0.95, patch };
+    const out = { box: { x: l, y: t, w: r - l + 1, h: b - t + 1 }, bg: pick.bg.map(Math.round), fg, solid, real, mid: (T + B) / 2, size: (est || lineH) * 0.95, patch };
     if (solid && pick.bg2 && dist(pick.bg, pick.bg2) > 20) Object.assign(out, { bg2: pick.bg2.map(Math.round), dir: pick.dir });
     return out;
   };

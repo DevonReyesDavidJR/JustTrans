@@ -12,7 +12,7 @@
     if (!anchor) return [];
     const start = groups.indexOf(anchor);
     const next = groups.slice(start + 1).filter((g) =>
-      g.first <= anchor.last + ahead || (g.top !== null && g.top < viewH * (1 + ahead)));
+      g.first <= anchor.last + ahead || (g.top !== null && g.top < viewH * (1 + MT.AHEAD)));
     const wantedNow = visible.filter((g) => g.ready);
     const wanted = [...wantedNow, ...(visible.length ? [] : [anchor]).filter((g) => g.ready), ...next.filter((g) => g.ready)];
     // Phần đang xem được thêm một lượt để không phải đợi các lượt dịch trước chạy xong.

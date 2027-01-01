@@ -1,10 +1,12 @@
 // Gọi Gemini: gửi các đoạn ảnh, nhận vị trí chữ và bản dịch.
 (() => {
   const MT = (globalThis.MT ||= {});
-  MT.MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+  // Mỗi mô hình có hạn mức miễn phí riêng. Gemma chậm hơn và đôi khi sót câu, nên chỉ dùng khi các mô hình trước hết lượt.
+  MT.MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemma-4-26b-a4b-it', 'gemma-4-31b-it'];
+  const SPARE = /^gemma/;
   const BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
   // Chrome dừng phần nền của extension khi một lượt tải chờ phản hồi quá 30 giây. Còn mô hình dự phòng thì đổi sang sớm hơn.
-  const WAIT = 12000, WAIT_LAST = 25000, TOTAL = 60000;
+  const WAIT = 12000, WAIT_LAST = 25000, WAIT_SPARE = 45000, TOTAL = 60000;
 
   MT.ApiError = class extends Error {
     constructor(kind, message, retryMs = 0) { super(message || kind); this.kind = kind; this.retryMs = retryMs; }
@@ -206,8 +208,10 @@
     const body = MT.buildBody({ tiles, notes, context, profile, title, about, study });
     const errors = [];
     const waiting = (m) => (busy[m] > now() ? 1 : 0);
-    const models = [...MT.MODELS].sort((a, b) => waiting(a) - waiting(b));
+    const main = MT.MODELS.filter((m) => !SPARE.test(m)), out = () => main.every((m) => exhausted[m] > now());
+    const models = [...MT.MODELS].sort((a, b) => SPARE.test(a) - SPARE.test(b) || waiting(a) - waiting(b));
     for (const model of models) {
+      if (SPARE.test(model) && !out()) break;
       if (exhausted[model] > now()) { errors.push(new MT.ApiError('quota')); continue; }
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
@@ -215,7 +219,7 @@
             onItem: (it) => { const b = cleanItem(it, tiles.length); if (b) onBox?.(b); },
             onProfile: (p) => { const c = cleanProfile(p); if (c) onProfile?.(c); },
           });
-          return MT.parseReply(await call(model, key, body, fetchFn, model === models.at(-1) ? WAIT_LAST : WAIT, read), tiles.length);
+          return MT.parseReply(await call(model, key, body, fetchFn, SPARE.test(model) ? WAIT_SPARE : model === models[main.length - 1] ? WAIT_LAST : WAIT, read), tiles.length);
         } catch (e) {
           if (!(e instanceof MT.ApiError) || e.kind === 'key') throw e;
           if (e.kind === 'quota') exhausted[model] = now() + 900e3;

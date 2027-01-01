@@ -163,14 +163,34 @@ test('chữ trên dải nền hẹp, khoanh lệch dính viền: dải nền và
   }
   assert.ok(bad < 40, `hỏng ${bad} điểm`);
 });
-test('AI khoanh lệch hẳn lên trên: ô được kéo về đúng chữ; đúng chỗ rồi hoặc đã có câu khác nhận thì giữ nguyên', () => {
+test('AI khoanh lệch hẳn lên trên: ô được kéo về đúng chữ; đã có câu khác nhận thì giữ nguyên', () => {
   const W = 300, H = 360, d = new Uint8ClampedArray(W * H * 4).fill(255);
   const dot = (x, y) => d.set([17, 17, 17, 255], (y * W + x) * 4);
   for (let x = 20; x < 280; x++) for (let k = 0; k < 3; k++) { dot(x, 110 + k); dot(x, 330 + k); } // viền bong bóng
   for (let row = 0; row < 2; row++) for (let i = 0; i < 6; i++) for (let y = 0; y < 24; y++) for (let x = 0; x < 16; x++) if (x < 5 || y < 5) dot(80 + i * 23 + x, 200 + row * 30 + y);
   const text = { x: 80, y: 200, w: 131, h: 54 }, off = { x: 78, y: 100, w: 135, h: 56 };
-  assert.deepEqual(MT.locate(d, W, H, off, [17, 17, 17], [], 12), text);
+  const at = ({ x, y, w, h }) => ({ x, y, w, h });
+  const hit = MT.locate(d, W, H, off, [17, 17, 17], [], 12);
+  assert.deepEqual(at(hit), text);
+  assert.ok(hit.sure && hit.bubble);
   const near = { ...off, y: 190 };
-  assert.equal(MT.locate(d, W, H, near, null, [], 12), near);
+  assert.deepEqual(at(MT.locate(d, W, H, near, null, [], 12)), text);
   assert.equal(MT.locate(d, W, H, off, null, [text], 12), off);
+});
+test('không có chữ ở chỗ AI khoanh: tranh còn nguyên, dò rộng thì tìm ra chữ ở xa', () => {
+  const W = 500, H = 900, d = new Uint8ClampedArray(W * H * 4);
+  let s = 7;
+  const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) d.set([...(y < 260 ? [255, 255, 255] : [90 + ((x * 7 + y * 3) % 60), 140 + ((x + y) % 50), 80]), 255], (y * W + x) * 4);
+  // Lá cây: nhiều mảng đen cỡ nét chữ nhưng nằm lộn xộn.
+  for (let k = 0; k < 220; k++) { const X = rnd() * 470, Y = 280 + rnd() * 590, a = 4 + rnd() * 16, b = 4 + rnd() * 20; for (let y = 0; y < b; y++) for (let x = 0; x < a; x++) if (rnd() < 0.8) d.set([20, 24, 18, 255], ((Y + y | 0) * W + (X + x | 0)) * 4); }
+  for (let row = 0; row < 2; row++) for (let i = 0; i < 10; i++) for (let y = 0; y < 24; y++) for (let x = 0; x < 16; x++) if (x < 5 || y < 5) d.set([17, 17, 17, 255], ((100 + row * 32 + y) * W + 80 + i * 23 + x) * 4);
+  const off = { x: 90, y: 560, w: 223, h: 56 };
+  const r = MT.refine(d, W, H, off, [255, 255, 255], [], 20);
+  assert.equal(r.real, false);
+  assert.ok(r.patch.data.every((v, k) => k % 4 !== 3 || v === 0), 'tranh bị xóa');
+  const far = MT.locate(d, W, H, off, null, [], 20, { far: true, latin: true });
+  assert.ok(far.sure && Math.abs(far.y - 100) < 3 && Math.abs(far.x - 80) < 3, JSON.stringify(far));
+  const ok = MT.refine(d, W, H, far, null, [], 20);
+  assert.ok(ok.real && ok.fg.every((v) => v < 60));
 });

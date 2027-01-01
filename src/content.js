@@ -9,7 +9,7 @@
   const MAX = 3; // số lượt dịch chạy cùng lúc
   let groups = [];
   let on = false, showing = true, running = 0, limit = MAX, pauseUntil = 0, slowUntil = 0;
-  let fatal = null, dirty = true, groupSize = 0, epoch = 0, lastScroll = 0, capturing = false, lastShotKey = '';
+  let fatal = null, dirty = true, groupSize = 0, firstSize = 4, ahead = MT.AHEAD, epoch = 0, lastScroll = 0, capturing = false, lastShotKey = '';
 
   const keysOf = ({ el, url }) => {
     const ratio = el.naturalWidth >= 200 ? el.naturalHeight / el.naturalWidth : ratios.get(url) || 1;
@@ -32,7 +32,7 @@
   root.innerHTML = `<style>
     .page{position:absolute;overflow:visible}
     .t{position:absolute;display:flex;align-items:center;justify-content:center;text-align:center;box-sizing:border-box;
-       font-family:"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;font-weight:600;line-height:1.22;overflow-wrap:break-word}
+       font-family:"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;font-weight:600;line-height:1.22;overflow-wrap:break-word;text-wrap:balance}
     .c{position:absolute}
     .again{position:absolute;top:12px;left:12px}
     .panel{position:fixed;right:16px;bottom:16px;display:flex;flex-direction:column;gap:8px;max-width:280px;padding:10px 12px;border-radius:10px;
@@ -154,8 +154,8 @@
       b.dataset.size = r.size;
       s.textContent = r.vi;
       b.append(s);
-      // Chữ trên tranh không có khung nên được rộng thêm hai bên, đỡ phải thu nhỏ.
-      const x = !r.solid ? Math.max(0, r.x - r.w * 0.2) : r.x, w = !r.solid ? Math.min(1 - x, r.w * 1.4) : r.w;
+      // Chữ viết thẳng lên tranh không có khung nên được rộng thêm hai bên; trong bong bóng thì phải nằm gọn trong chỗ của chữ gốc.
+      const free = !(r.bubble ?? r.solid), x = free ? Math.max(0, r.x - r.w * 0.2) : r.x, w = free ? Math.min(1 - x, r.w * 1.4) : r.w;
       b.style.cssText = `left:${x * 100}%;top:${r.y * 100}%;width:${w * 100}%;height:${r.h * 100}%;` + `color:rgb(${r.fg.join()})` + outline(r);
       covers.append(cover);
       texts.append(b);
@@ -197,13 +197,14 @@
     if (!groupSize) {
       const sizes = found.filter((f) => f.el.naturalWidth >= 200).map((f) => (f.el.naturalHeight / f.el.naturalWidth) * (f.part ? f.part[1] - f.part[0] : 1)).sort((a, b) => a - b);
       const mid = sizes[sizes.length >> 1] || 1.5;
-      if (found.length) groupSize = Math.max(1, Math.min(6, Math.round(6 / mid)));
+      // Gộp nhiều ảnh vào một lượt gửi cho đỡ tốn hạn mức ngày; nhóm đầu để nhỏ cho chữ hiện sớm.
+      if (found.length) { groupSize = Math.max(1, Math.min(12, Math.round(17 / mid))); firstSize = Math.max(1, Math.min(4, Math.round(6 / mid))); ahead = Math.max(1, Math.min(MT.AHEAD, Math.round(9 / mid))); }
     }
     let cur = null;
     for (const f of found) {
       if (pages.has(f.key)) { cur = null; continue; }
       const p = { key: f.key, part: f.part, el: f.el, url: f.url, lazy: f.lazy, regions: [], done: false };
-      if (!cur || cur.pages.length >= groupSize) { cur = { id: ++epoch, pages: [], state: 'idle', tries: 0, retryAt: 0 }; groups.push(cur); }
+      if (!cur || cur.pages.length >= (cur === groups[0] ? firstSize : groupSize)) { cur = { id: ++epoch, pages: [], state: 'idle', tries: 0, retryAt: 0 }; groups.push(cur); }
       cur.pages.push(p);
       p.group = cur;
       pages.set(f.key, p);
@@ -373,7 +374,7 @@
           ready: g.state === 'idle' && Date.now() >= g.retryAt,
         };
       });
-      for (const id of MT.pickGroups({ groups: view, viewH: innerHeight, limit, running })) runGroup(groups.find((g) => g.id === id));
+      for (const id of MT.pickGroups({ groups: view, viewH: innerHeight, limit, running, ahead })) runGroup(groups.find((g) => g.id === id));
       shoot();
     }
     place();
