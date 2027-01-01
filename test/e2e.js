@@ -86,7 +86,7 @@ const fakeAI = () => {
       const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
       const d = g.getImageData(0, 0, c.width, c.height).data;
       let cur = null;
-      const flush = () => { if (cur) out.push({ i, box: [(cur.t + jit) / c.height, cur.l / c.width, (cur.b + 1 + jit) / c.height, (cur.r + 1) / c.width].map((v) => Math.round(v * 1000)), src: '글', vi: 'Ngươi dám phản bội ta sao? Đợi ở đây.' }); cur = null; };
+      const flush = () => { if (cur) out.push({ i, box: [(cur.t + jit) / c.height, cur.l / c.width, (cur.b + 1 + jit) / c.height, (cur.r + 1) / c.width].map((v) => Math.round(v * 1000)), src: self.viet ? 'NGƯƠI DÁM PHẢN BỘI TA SAO?' : '글', vi: 'Ngươi dám phản bội ta sao? Đợi ở đây.' }); cur = null; };
       for (let y = 0; y < c.height; y++) {
         for (let x = 0; x < c.width; x++) {
           const k = (y * c.width + x) * 4;
@@ -239,6 +239,17 @@ const fakeAI = () => {
       assert.equal(i.fatal.kind, kind); assert.equal(i.on, false);
     }
     await page.screenshot({ path: `${OUT}/mock-quota.png` });
+  });
+  await step('truyện đã có tiếng Việt: giữ nguyên, tự dừng, bấm tiếp thì chạy tiếp', async () => {
+    await sw.evaluate(async () => { self.mode = 'ok'; self.viet = true; await chrome.storage.session.clear(); await MT.cache.clear(); });
+    await page.goto(base + '/lazy/chapter-1'); await page.waitForTimeout(400); await start(page);
+    const i = await until('dừng', (x) => x.fatal && !x.running);
+    assert.equal(i.fatal.kind, 'viet'); assert.equal(i.on, false);
+    assert.ok(i.pages.every((p) => !p.regions.length), 'vẽ đè lên chữ tiếng Việt');
+    await page.screenshot({ path: `${OUT}/mock-viet.png` });
+    await start(page);
+    await until('chạy tiếp', (x) => x.on && !x.fatal && x.pages.slice(0, 7).every((p) => p.done) && !x.running);
+    await sw.evaluate(() => { self.viet = false; });
   });
   await step('ghi chú xưng hô được gửi cho AI', async () => {
     await sw.evaluate(async () => {

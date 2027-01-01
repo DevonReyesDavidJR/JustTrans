@@ -10,6 +10,7 @@
   let groups = [];
   let on = false, showing = true, running = 0, limit = MAX, pauseUntil = 0, slowUntil = 0;
   let fatal = null, dirty = true, groupSize = 0, firstSize = 4, ahead = MT.AHEAD, epoch = 0, lastScroll = 0, capturing = false, lastShotKey = '';
+  let viet = 0, other = 0, anyway = false; // số câu vốn đã là tiếng Việt, và số câu cần dịch
 
   const keysOf = ({ el, url }) => {
     const ratio = el.naturalWidth >= 200 ? el.naturalHeight / el.naturalWidth : ratios.get(url) || 1;
@@ -284,6 +285,8 @@
       g.fresh = false;
       // Đoạn đã dịch lúc chưa rõ ai là gì của ai: khi quan hệ thật lộ ra thì dịch lại, mỗi đoạn nhiều nhất một lần.
       g.used = r.used;
+      viet += r.viet || 0; other += r.regions.length;
+      if (!anyway && viet >= 4 && viet > other * 2) stop('Truyện này đã có sẵn tiếng Việt nên extension dừng lại để đỡ tốn lượt. Bấm Tiếp tục nếu vẫn muốn dịch các câu còn lại.', 'viet');
       for (const o of groups) {
         if (o.state !== 'done' || o.redo || !o.used || !r.now || !o.pages.some((p) => p.regions.length || (o === g && r.regions.length)) || !MT.outdated(o.used, r.now)) continue;
         Object.assign(o, { redo: true, fresh: true, state: 'idle', tries: 0, retryAt: 0 });
@@ -383,6 +386,7 @@
 
   /* ---------- Điều khiển ---------- */
   const start = (reset) => {
+    if (fatal?.kind === 'viet') anyway = true;
     if (reset) {
       for (const p of pages.values()) { p.view?.remove(); p.view = null; p.regions = []; p.done = false; p.error = null; if (p.shot) p.shot = []; }
       for (const g of groups) { g.state = 'idle'; g.tries = 0; g.retryAt = 0; }

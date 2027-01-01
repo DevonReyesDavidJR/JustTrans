@@ -28,6 +28,8 @@ Extension kiểm tra GitHub mỗi 6 giờ và khi mở Chrome, rồi tự cài n
 - Ảnh, tên bộ truyện và ghi chú được gửi tới Google để dịch.
 - Chữ nằm trên tranh được xóa theo từng nét rồi vá nền; chỗ vá có thể hơi nhòe nếu nền nhiều chi tiết.
 - Mỗi lần mở chương mới phải bấm nút lại.
+- Chữ vốn đã là tiếng Việt được giữ nguyên. Chương hầu hết là tiếng Việt thì extension tự dừng.
+- Chỗ nào không chắc là chữ thì giữ nguyên tranh, nên đôi khi chữ gốc còn lộ dưới bản dịch.
 - Không dịch chữ hiệu ứng vẽ trong tranh. Không chạy với trang vẽ truyện bằng canvas hoặc nhúng truyện trong khung (iframe).
 - Trang chặn tải ảnh thì extension chụp màn hình, nên chỉ dịch được phần đang xem.
 

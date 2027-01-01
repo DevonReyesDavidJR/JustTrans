@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-for (const f of ['tiling', 'schedule', 'series', 'bubble']) require(`../src/${f}.js`);
+for (const f of ['tiling', 'schedule', 'series', 'bubble', 'pipeline']) require(`../src/${f}.js`);
 const MT = globalThis.MT;
 
 test('cắt đúng hàng đồng màu và phủ kín cả cột', () => {
@@ -193,4 +193,19 @@ test('không có chữ ở chỗ AI khoanh: tranh còn nguyên, dò rộng thì 
   assert.ok(far.sure && Math.abs(far.y - 100) < 3 && Math.abs(far.x - 80) < 3, JSON.stringify(far));
   const ok = MT.refine(d, W, H, far, null, [], 20);
   assert.ok(ok.real && ok.fg.every((v) => v < 60));
+});
+test('nhận ra chữ đã là tiếng Việt, không nhầm với tiếng Anh, Hàn, Nhật', () => {
+  for (const v of ['AI MÀ BIẾT.', 'CUỐI CÙNG CŨNG', 'Thầy vừa nói gì thế?', 'Đi thôi'.normalize('NFD')]) assert.ok(MT.isViet(v), v);
+  for (const v of ["I'LL SEE YOU AT THE PUB", 'Café, voilà!', '어제 그 사람은', '何だと', '......', '']) assert.ok(!MT.isViet(v), v);
+});
+test('tranh đen trắng gạch bóng: nét gạch thẳng hàng không bị tưởng là chữ', () => {
+  const W = 420, H = 320, d = new Uint8ClampedArray(W * H * 4).fill(255);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const hatch = x % 24 < 5 && y % 34 < 24; // từng hàng nét gạch ngắn, cao bằng nhau
+    const hair = x % 24 >= 12 && x % 24 < 17 && y % 170 < 165; // xen giữa là nét dài
+    if (hatch || hair) d.set([12, 12, 12, 255], (y * W + x) * 4);
+  }
+  const r = MT.refine(d, W, H, { x: 150, y: 100, w: 110, h: 60 }, [0, 0, 0], [], 9);
+  assert.equal(r.real, false);
+  assert.ok(r.patch.data.every((v, k) => k % 4 !== 3 || v === 0), 'tranh bị xóa');
 });

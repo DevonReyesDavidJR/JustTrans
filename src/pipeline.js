@@ -11,6 +11,11 @@
     return btoa(s);
   });
 
+  /* Truyện đã có sẵn tiếng Việt: giữ nguyên. Nhận ra bằng chữ cái chỉ tiếng Việt mới có; câu dịch ra y như cũ thì cũng không cần vẽ lại. */
+  const plain = (v) => String(v || '').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  MT.isViet = (v) => !/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(v) && /[ăđĩũơưạ-ỹ]/i.test(String(v || '').normalize('NFC'));
+  const keep = (b) => MT.isViet(b.src) || plain(b.src) === plain(b.vi);
+
   const open = async (src, download) => {
     const blob = await download(src);
     const [bitmap, hash] = await Promise.all([createImageBitmap(blob), blob.arrayBuffer().then(hex)]);
@@ -84,7 +89,7 @@
     const tall = images.flatMap((s, i) => { const b = loaded[i]?.bitmap, ratio = b ? b.height / b.width : 1; return !s.part && s.url && ratio > 12 ? [{ img: i, ratio }] : []; });
     if (tall.length) { good.forEach((v) => v.bitmap.close()); return { regions: [], failed: [], blocked: [], tall }; }
 
-    const key = await hex(new TextEncoder().encode(JSON.stringify([12, notes, rev, loaded.map((v) => v?.hash)])));
+    const key = await hex(new TextEncoder().encode(JSON.stringify([13, notes, rev, loaded.map((v) => v?.hash)])));
     // fresh: người đọc bấm thử lại phần bị từ chối, nên không lấy bản đã lưu.
     const hit = !fresh && (await cache.get(key));
     if (hit) return { ...(Array.isArray(hit) ? { regions: hit, blocked: [] } : hit), failed, cached: true };
@@ -160,6 +165,7 @@
     // Một đoạn bị AI từ chối làm hỏng cả lượt: chia đôi rồi gửi lại cho tới khi chỉ còn bỏ đúng đoạn đó.
     // Lượt gửi lại không kèm thoại phía trước, vì chính phần thoại ấy cũng có thể là thứ bị chặn.
     const refused = [];
+    let viet = 0;
     const translate = async (chunk, context) => {
       try { return await once(chunk, context); } catch (e) {
         if (e.kind !== 'blocked') throw e;
@@ -202,6 +208,7 @@
       const seen = [];
       let queue = Promise.resolve();
       const onBox = (raw) => {
+        if (keep(raw)) return;
         const b = same(raw), own = chunk[raw.i];
         if (!b) return;
         if (seen.some((o) => MT.overlap(o, b) > 0.5)) return;
@@ -222,7 +229,8 @@
         for (const i of todo) await cache.set(ids[i], got.filter((b) => b.i === i));
       }
       await queue;
-      return settle(boxes);
+      viet += boxes.filter((b) => MT.isViet(b.src)).length;
+      return settle(boxes.filter((b) => !keep(b)));
     };
     const parts = await Promise.all(chunks.map((c) => translate(c, context)));
 
@@ -235,6 +243,6 @@
     });
     for (const s of spans) s.bitmap.close();
     if (!failed.length) await cache.set(key, blocked.length ? { regions, blocked } : regions);
-    return { regions, failed, blocked };
+    return { regions, failed, blocked, viet };
   };
 })();

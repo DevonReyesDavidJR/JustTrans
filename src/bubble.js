@@ -272,6 +272,7 @@
       if (dist(c, main) <= 150) return c;
       const near = [];
       for (let y = t; y <= b; y++) for (let x = l; x <= r; x++) { if (off(x, y, main) > 150 && off(x, y, c) < 200) near.push(px(x, y)); }
+      if (!near.length) return c;
       near.sort((p, q) => dist(q, main) - dist(p, main));
       const top = near.slice(0, Math.max(1, Math.ceil(near.length * 0.3)));
       return [0, 1, 2].map((k) => Math.round(top.reduce((s, p) => s + p[k], 0) / top.length));
@@ -338,7 +339,18 @@
        Không phải chữ mà vẫn xóa thì hỏng tranh, nên khi đó giữ nguyên tranh, chỉ viết bản dịch đè lên. */
     const got0 = all.filter((c) => picked.has(c.id));
     const mass = got0.reduce((n, c) => n + c.n, 0) < box.w * box.h * 0.9; // nét chữ không thể phủ gần kín cả ô
-    const real = mass && (box.sure || !chars || (got0.length >= Math.max(1, chars * 0.35) && (chars < 4 || got0.filter((c) => c.b - c.t >= lineH * 0.3).length < 3 ? got0.length <= chars * 5 : aligned(got0, lineH) >= 0.6)));
+    const tall = got0.filter((c) => c.b - c.t >= lineH * 0.3), heights = tall.map((c) => c.b - c.t + 1).sort((p, q) => p - q), mid = heights[heights.length >> 1];
+    // Quanh chữ thật, gần như mọi điểm cùng màu đều thuộc về chữ. Nét gạch bóng, tóc, nếp áo thì chỉ nhặt được một phần của mảng lớn hơn.
+    const own = () => {
+      const u = { l: Math.min(...got0.map((c) => c.l)), r: Math.max(...got0.map((c) => c.r)), t: Math.min(...got0.map((c) => c.t)), b: Math.max(...got0.map((c) => c.b)) };
+      let all = 0, mine = 0;
+      for (let y = u.t; y <= u.b; y++) for (let x = u.l; x <= u.r; x++) if (inkMask[y * W + x]) { all++; if (picked.has(label[y * W + x])) mine++; }
+      return mine / all;
+    };
+    const even = heights.filter((h) => h > mid * 0.65 && h < mid * 1.5).length / (heights.length || 1); // chữ cùng câu thì cao gần bằng nhau
+    const enough = got0.length >= Math.max(1, chars * 0.35) && (chars < 4 || got0.length <= chars * 5);
+    const real = mass && (!chars || (enough && own() >= (box.bubble ? 0.65 : 0.88)
+      && (box.bubble || (tall.length < 3 ? chars < 8 : aligned(got0, lineH) >= 0.65 && even >= 0.6))));
 
     // Bỏ phần thừa của ô AI khoanh: thu từng mép vào tới nét chữ đầu tiên.
     if (picked.size) {
