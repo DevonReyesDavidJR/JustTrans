@@ -84,7 +84,7 @@
     const tall = images.flatMap((s, i) => { const b = loaded[i]?.bitmap, ratio = b ? b.height / b.width : 1; return !s.part && s.url && ratio > 12 ? [{ img: i, ratio }] : []; });
     if (tall.length) { good.forEach((v) => v.bitmap.close()); return { regions: [], failed: [], blocked: [], tall }; }
 
-    const key = await hex(new TextEncoder().encode(JSON.stringify([10, notes, rev, loaded.map((v) => v?.hash)])));
+    const key = await hex(new TextEncoder().encode(JSON.stringify([11, notes, rev, loaded.map((v) => v?.hash)])));
     // fresh: người đọc bấm thử lại phần bị từ chối, nên không lấy bản đã lưu.
     const hit = !fresh && (await cache.get(key));
     if (hit) return { ...(Array.isArray(hit) ? { regions: hit, blocked: [] } : hit), failed, cached: true };

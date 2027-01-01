@@ -55,6 +55,7 @@ const serve = (strips) => new Promise((ok) => {
       '/manga/lazy/chapter-1': `<div class=r>${lazy}</div><script>const o=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting&&e.target.dataset.src){e.target.src=e.target.dataset.src;o.unobserve(e.target)}}));document.querySelectorAll('[data-src]').forEach(e=>o.observe(e))</script>`,
       '/manga/deny/chapter-1': `<div class=r>${[0, 1].map((i) => `<img src="${img}/deny/${i}.png">`).join('')}</div>`,
       '/manga/single/chapter-1': `<div class=r><img id=v src="${img}/ref/0.png"></div>`,
+      '/manga/long': '<meta name="description" content="Ha&amp;Na is\nhis GIOITHIEU7">',
       '/manga/long/chapter-1': `<div class=r><img src="${img}/long.png"><img src="${gif}" data-src="${img}/long.png?2"></div>`,
     }[u.pathname];
     r.writeHead(body ? 200 : 404, { 'content-type': 'text/html' });
@@ -106,7 +107,7 @@ const fakeAI = () => {
     const say = (text) => new TextEncoder().encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] })}\r\n\r\n`);
     const gap = self.gap || 0;
     return new Response(new ReadableStream({ async start(c) {
-      c.enqueue(say(study ? '{"profile":' + JSON.stringify({ genre: 'võ hiệp', setting: 'GIANGHO9', tone: 'ta/ngươi', characters: 'A', relations: 'A – B: ta/ngươi' }) + ',"items":[' : '{"items":['));
+      c.enqueue(say(study ? '{"profile":' + JSON.stringify({ genre: 'võ hiệp', setting: 'GIANGHO9', tone: 'ta/ngươi', characters: 'A', relations: self.rels?.shift() ?? [{ a: 'A', b: 'B', tie: 'kẻ thù', aSelf: 'ta', aCall: 'ngươi', bSelf: 'ta', bCall: 'ngươi' }] }) + ',"items":[' : '{"items":['));
       for (const [k, o] of out.entries()) { if (gap) await new Promise((r) => setTimeout(r, gap)); c.enqueue(say((k ? ',' : '') + JSON.stringify(o))); }
       if (gap) await new Promise((r) => setTimeout(r, gap));
       c.enqueue(say(']}')); c.close();
@@ -265,11 +266,43 @@ const fakeAI = () => {
     assert.ok(y.pages.slice(0, 3).every((p) => p.regions.length === 1));
     await sw.evaluate(() => { self.gap = 0; });
   });
+  await step('quan hệ lộ ra sau: dịch lại đúng những đoạn đã dịch sai vai vế, một lần', async () => {
+    await sw.evaluate(async () => {
+      self.calls.length = 0; self.rels = [[{ a: 'A', b: 'B', tie: 'người yêu', aSelf: 'anh', aCall: 'em', bSelf: 'em', bCall: 'anh' }]]; await MT.cache.clear();
+      const { profiles } = await chrome.storage.local.get('profiles'); delete profiles['localhost/manga/lazy']; await chrome.storage.local.set({ profiles });
+    });
+    await page.goto(base + '/lazy/chapter-1'); await page.waitForTimeout(400); await start(page);
+    await until('dịch', (x) => x.pages.slice(0, 7).every((p) => p.done) && !x.running);
+    await page.waitForTimeout(1500);
+    const x = await until('dịch lại xong', (i) => !i.running);
+    const calls = await sw.evaluate(() => { self.rels = null; return self.calls.map((c) => c.text); });
+    const first = calls.filter((c) => !c.includes('A xưng ta gọi ngươi')).length, groups = Math.ceil(x.pages.filter((p) => p.done).length / 4);
+    assert.ok(calls.length > groups && calls.length <= groups + first, `${calls.length} lượt, ${groups} nhóm, ${first} lượt sai`);
+    assert.ok(x.pages.slice(0, 3).every((p) => p.regions.length === 1));
+  });
+  await step('bảng vai vế: AI đề xuất, sửa và chốt thì dịch lại theo đó', async () => {
+    await ask('click', '.pair');
+    await page.waitForTimeout(400);
+    const [p] = await ask('ties');
+    assert.deepEqual([p.a, p.on, p.aSelf, p.aCall], ['A', false, 'ta', 'ngươi']);
+    await ask('type', [0, 'aCall', 'chàng']);
+    await page.screenshot({ path: `${OUT}/ties.png` });
+    await sw.evaluate(() => { self.calls.length = 0; });
+    await ask('click', '.use');
+    for (let k = 0; k < 50 && !(await sw.evaluate(() => self.calls.length)); k++) await page.waitForTimeout(100);
+    await until('dịch lại', (x) => x.pages.slice(0, 7).every((q) => q.done) && !x.running);
+    assert.ok(await sw.evaluate(() => self.calls.length > 0 && self.calls.every((c) => /Vai vế đã chốt: A – B \(kẻ thù\): A xưng ta gọi chàng/.test(c.text))));
+    await ask('click', '.pair'); await page.waitForTimeout(400);
+    const again = await ask('ties');
+    assert.deepEqual([again.length, again[0].on, again[0].aCall], [1, true, 'chàng']);
+    await ask('click', '.pair');
+  });
   await step('dải ảnh rất dài: dịch theo chỗ đang đọc, đủ câu, chỉ tải một lần', async () => {
     await sw.evaluate(async () => { self.calls.length = 0; await MT.cache.clear(); });
     const before = srv.hits.length;
     await page.goto(base + '/long/chapter-1'); await page.waitForTimeout(600); await start(page);
     const x = await until('đoạn đầu', (i) => i.pages[0]?.part && i.pages[0].done);
+    assert.ok(await sw.evaluate(() => self.calls.every((c) => c.text.includes('Ha&Na is his GIOITHIEU7'))), 'thiếu lời giới thiệu');
     assert.ok(x.pages.length >= 3, 'dải phải được chia đoạn');
     assert.ok(await sw.evaluate(() => self.calls.every((c) => c.tiles <= 5)));
     const y = await until('cả hai dải', (i) => i.pages.length >= 4 && i.pages.every((p) => p.done) && !i.running);

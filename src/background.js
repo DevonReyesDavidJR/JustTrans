@@ -48,7 +48,29 @@ const downloader = (pageUrl) => async ({ url, dataUrl }) => {
 const seriesFor = async (pageUrl) => {
   const { series = {}, seriesByKey = {} } = await chrome.storage.local.get(['series', 'seriesByKey']);
   const key = MT.seriesKey(pageUrl), name = seriesByKey[key];
-  return { id: name || key, title: name || '', notes: series[name]?.notes || '', rev: series[name]?.rev || 0 };
+  const pairs = series[name]?.pairs || [];
+  const notes = [series[name]?.notes || '', pairs.length ? 'Vai vế đã chốt: ' + pairs.map(MT.pairText).join('. ') : ''].filter(Boolean).join('\n');
+  return { id: name || key, key, name, title: name || '', notes, pairs, rev: series[name]?.rev || 0 };
+};
+
+// Lời giới thiệu trên trang của bộ thường nói rõ ai là gì của ai, nên đọc một lần trước khi dịch.
+const reading = new Map();
+const aboutOf = (id, pageUrl) => {
+  if (!reading.has(id)) reading.set(id, (async () => {
+    const { abouts = {} } = await chrome.storage.local.get('abouts');
+    if (id in abouts) return abouts[id];
+    const url = MT.seriesPage(pageUrl);
+    if (!url) return '';
+    try {
+      const res = await fetch(url, { credentials: 'include', signal: AbortSignal.timeout(4000) });
+      if (res.status >= 500 || res.status === 429) throw new Error('HTTP ' + res.status);
+      const text = res.ok && /html/.test(res.headers.get('content-type') || '') ? MT.synopsis(await res.text()) : '';
+      const now = (await chrome.storage.local.get('abouts')).abouts || {};
+      await chrome.storage.local.set({ abouts: { ...now, [id]: text } });
+      return text;
+    } catch { reading.delete(id); return ''; }
+  })());
+  return reading.get(id);
 };
 
 // Hồ sơ từng bộ (thể loại, nhân vật, vai vế), do AI lập và bổ sung ngay trong các lượt dịch nên không tốn thêm lượt.
@@ -60,7 +82,7 @@ const saveProfile = async (id, profile, base) => {
   const { profiles = {} } = await chrome.storage.local.get('profiles');
   const now = profiles[id];
   // Các lượt chạy song song cùng bổ sung: đừng để lượt về sau xóa mất quan hệ mà lượt khác vừa ghi.
-  if (now?.relations && now.n !== base && now.relations.length > profile.relations.length) profile = { ...profile, characters: now.characters, relations: now.relations };
+  if (now?.relations && now.n !== base && now.relations.length > profile.relations.length) profile = { ...profile, characters: now.characters, relations: now.relations, pairs: now.pairs };
   await chrome.storage.local.set({ profiles: { ...profiles, [id]: { ...profile, n: (profiles[id]?.n || 0) + 1 } } });
 };
 const studying = new Map();
@@ -72,8 +94,9 @@ const askWithProfile = async (s, run) => {
   if (!profile) studying.set(s.id, new Promise((ok) => { done = ok; }));
   try {
     const study = !profile || !profile.relations || (profile.n || 0) < STUDY || Math.random() < 0.2;
-    const r = await run({ profile, title: s.title, study, onProfile: (p) => done?.(p) });
+    const r = await run({ profile, title: s.title, about: s.about, study, onProfile: (p) => done?.(p) });
     if (study && r.profile && r.boxes.length) await saveProfile(s.id, r.profile, profile?.n);
+    s.used = MT.pronouns((profile || r.profile)?.relations);
     return r.boxes;
   } finally { if (done) { studying.delete(s.id); done(); } }
 };
@@ -81,12 +104,14 @@ const askWithProfile = async (s, run) => {
 const busy = {};
 const translate = async (msg, sender) => {
   const [key, s, { exhausted = {} }] = await Promise.all([getKey(), seriesFor(sender.tab.url), chrome.storage.session.get('exhausted')]);
+  const about = aboutOf(s.id, sender.tab.url); // chạy cùng lúc với việc tải ảnh
   const partial = (regions) => chrome.tabs.sendMessage(sender.tab.id, { type: 'mt-part', job: msg.job, regions }, { frameId: sender.frameId }).catch(() => {});
   try {
-    return await MT.translateBatch({
+    const r = await MT.translateBatch({
       ...msg, notes: s.notes, rev: s.rev, download: downloader(sender.tab.url), cache: MT.cache, onRegions: msg.job && partial,
-      ask: (q) => askWithProfile(s, (extra) => MT.translateTiles({ key, ...q, ...extra, exhausted, busy, fetch: (...a) => fetch(...a) })),
+      ask: async (q) => (s.about = await about, askWithProfile(s, (extra) => MT.translateTiles({ key, ...q, ...extra, exhausted, busy, fetch: (...a) => fetch(...a) }))),
     });
+    return { ...r, used: s.used, now: MT.pronouns((await profileOf(s.id))?.relations) };
   } finally {
     if (Object.keys(exhausted).length) await chrome.storage.session.set({ exhausted });
   }
@@ -110,8 +135,20 @@ const checkKey = async ({ key }) => {
   return {};
 };
 
+// Bảng vai vế trên trang truyện: cặp người đọc đã chốt đứng trước, rồi tới các cặp AI đề xuất.
+const getPairs = async (_m, sender) => {
+  const s = await seriesFor(sender.tab.url), fixed = new Set(s.pairs.map(MT.pairKey));
+  return { pairs: [...s.pairs.map((p) => ({ ...p, fixed: true })), ...((await profileOf(s.id))?.pairs || []).filter((p) => !fixed.has(MT.pairKey(p)))] };
+};
+const setPairs = async ({ pairs }, sender) => {
+  const s = await seriesFor(sender.tab.url), id = s.id;
+  const { series = {}, seriesByKey = {} } = await chrome.storage.local.get(['series', 'seriesByKey']);
+  await chrome.storage.local.set({ series: { ...series, [id]: { ...series[id], pairs: MT.cleanPairs(pairs) } }, seriesByKey: { ...seriesByKey, [s.key]: id } });
+  return {};
+};
+
 const handlers = {
-  translate, capture, checkKey,
+  translate, capture, checkKey, getPairs, setPairs,
   openOptions: async () => { await chrome.runtime.openOptionsPage(); return {}; },
   cacheCount: async () => ({ count: await MT.cache.count() }),
   clearCache: async () => { await MT.cache.clear(); return {}; },

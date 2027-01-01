@@ -116,3 +116,26 @@ test('ai nói với ai: đứng trước bản dịch, và đi kèm thoại phí
   assert.ok(body.contents[0].parts.at(-1).text.includes('[con>mẹ] hi => chào mẹ'));
   assert.equal(r.out[0].who, 'mẹ>con');
 });
+test('trang giới thiệu, lời giới thiệu và thay đổi vai vế', () => {
+  require('../src/series.js'); require('../src/schedule.js');
+  assert.equal(MT.seriesPage('https://a.org/series/x-y/chapter-20'), 'https://a.org/series/x-y');
+  assert.equal(MT.seriesPage('https://a.org/series/x-y'), null);
+  assert.equal(MT.synopsis('<meta name="description" content="ngắn"><meta property="og:description" content="Bà ấy là &quot;mẹ vợ&quot;\n > của &#39;A&#39;">'), 'Bà ấy là "mẹ vợ" > của \'A\'');
+  assert.equal(MT.synopsis('<p>không có</p>'), '');
+  const p = MT.pronouns('Seongtae (con rể) – mẹ vợ: Seongtae xưng con gọi mẹ; mẹ vợ xưng mẹ gọi con');
+  assert.deepEqual([...p].sort(), ['con', 'mẹ']);
+  assert.ok(MT.outdated(MT.pronouns('A – B: anh/em'), p));
+  assert.ok(MT.outdated(MT.pronouns('chưa rõ'), p));
+  assert.ok(!MT.outdated(p, MT.pronouns('A xưng con gọi mẹ; A xưng anh gọi em')));
+  assert.ok(!MT.outdated(p, []));
+});
+test('vai vế theo cặp: đọc từ AI, bỏ cặp chưa rõ, không phân biệt thứ tự', async () => {
+  const pair = { a: 'Seongtae', b: 'mẹ vợ', tie: 'con rể – mẹ vợ', aSelf: 'con', aCall: 'mẹ', bSelf: 'mẹ', bCall: 'con' };
+  const profile = { genre: 'x', setting: '', tone: '', characters: '', relations: [pair, { a: 'A', b: 'B', tie: '', aSelf: 'chưa rõ', aCall: '', bSelf: '', bCall: '' }] };
+  const r = await run([ok({ profile, items: [item] })], { study: true, about: 'GIOITHIEU' });
+  assert.ok(JSON.parse(r.calls[0].init.body).contents[0].parts.at(-1).text.includes('GIOITHIEU'));
+  assert.deepEqual(r.profile.pairs, [pair]);
+  assert.equal(r.profile.relations, 'Seongtae – mẹ vợ (con rể – mẹ vợ): Seongtae xưng con gọi mẹ; mẹ vợ xưng mẹ gọi con');
+  assert.deepEqual(MT.pronouns(r.profile.relations).sort(), ['con', 'mẹ']);
+  assert.equal(MT.pairKey(pair), MT.pairKey({ a: 'Mẹ vợ', b: 'seongtae' }));
+});

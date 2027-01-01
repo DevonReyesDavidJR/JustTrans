@@ -43,10 +43,19 @@
     button{font:600 13px/1 "Segoe UI",Roboto,Arial,sans-serif;padding:8px 10px;border:0;border-radius:6px;background:#363a43;color:#f1f2f4;cursor:pointer;pointer-events:auto}
     button:hover{background:#454a55}
     button:focus-visible{outline:2px solid #8ab4ff;outline-offset:2px}
+    .ties{display:flex;flex-direction:column;gap:10px;max-height:min(50vh,360px);overflow-y:auto}
+    .tie{display:flex;flex-direction:column;gap:6px;padding-bottom:10px;border-bottom:1px solid #363a43}
+    .tie label{display:flex;gap:8px;align-items:center;font-weight:600;cursor:pointer}
+    .tie .say{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+    .tie .who{flex:1 1 100%;color:#b9bec8}
+    .tie input[type=text]{width:72px;box-sizing:border-box;padding:5px 7px;border:1px solid #6b7280;border-radius:5px;background:#14161a;color:#f1f2f4;font:13px/1.3 "Segoe UI",Roboto,Arial,sans-serif}
+    input:focus-visible{outline:2px solid #8ab4ff;outline-offset:1px}
+    .hint{color:#b9bec8}
     [hidden]{display:none!important}
   </style><div class="layer"></div>
   <div class="panel" role="region" aria-label="JustTrans"><div class="msg" role="status"></div><div class="err" role="alert" hidden></div>
-  <div class="row"><button class="view"></button><button class="run"></button><button class="opt" hidden>Mở cài đặt</button></div></div>`;
+  <div class="sheet" hidden><div class="ties"></div><div class="hint" style="margin:8px 0"></div><div class="row"><button class="use">Dùng và dịch lại</button></div></div>
+  <div class="row"><button class="view"></button><button class="run"></button><button class="pair" aria-expanded="false">Vai vế</button><button class="opt" hidden>Mở cài đặt</button></div></div>`;
   const $ = (s) => root.querySelector(s);
   const layer = $('.layer'), panel = $('.panel');
 
@@ -62,6 +71,26 @@
     $('.err').hidden = !fatal;
     setText($('.err'), fatal?.text || '');
     $('.opt').hidden = fatal?.kind !== 'key';
+  };
+
+  // Bảng vai vế: AI đề xuất, người đọc tích vào cặp muốn chốt và sửa từ xưng hô nếu sai.
+  let ties = [];
+  const make = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+  const showTies = async (open) => {
+    $('.sheet').hidden = !open;
+    $('.pair').setAttribute('aria-expanded', String(open));
+    if (!open) return;
+    const r = await send({ type: 'getPairs' });
+    ties = (r.pairs || []).map((p) => {
+      const tick = make('input', { type: 'checkbox', checked: !!p.fixed }), input = {};
+      const word = (k, name) => { input[k] = make('input', { type: 'text', value: p[k], maxLength: 24, ariaLabel: name, oninput: () => { tick.checked = true; } }); return input[k]; };
+      const line = (who, self, call) => make('div', { className: 'say' }, make('span', { className: 'who', textContent: who }), 'xưng', word(self, `${who} xưng`), 'gọi', word(call, `${who} gọi`));
+      const el = make('div', { className: 'tie' }, make('label', {}, tick, p.tie || `${p.a} – ${p.b}`), line(p.a, 'aSelf', 'aCall'), line(p.b, 'bSelf', 'bCall'));
+      return { p, tick, input, el };
+    });
+    $('.ties').replaceChildren(...ties.map((t) => t.el));
+    setText($('.hint'), ties.length ? 'Tích vào cặp muốn chốt. Sửa chữ nếu AI đoán sai. Cặp không tích vẫn theo AI.' : 'AI chưa nhận ra quan hệ nào. Hãy đọc thêm vài đoạn rồi mở lại.');
+    $('.use').hidden = !ties.length;
   };
 
   const fit = (box, w) => {
@@ -226,7 +255,7 @@
     const batch = [...g.pages], job = `${g.id}.${++jobs}`;
     // Từng phần bản dịch tới trước khi cả lượt xong: vẽ ngay.
     parts.set(job, (list) => {
-      if (g.state !== 'busy') return;
+      if (g.state !== 'busy' || g.redo) return; // đang sửa vai vế: giữ bản cũ tới khi có bản mới
       for (const [n, p] of batch.entries()) {
         const add = list.filter((x) => x.img === n);
         if (add.length && pages.get(p.key) === p) {
@@ -252,6 +281,12 @@
     } else if (r.ok) {
       g.state = 'done';
       g.fresh = false;
+      // Đoạn đã dịch lúc chưa rõ ai là gì của ai: khi quan hệ thật lộ ra thì dịch lại, mỗi đoạn nhiều nhất một lần.
+      g.used = r.used;
+      for (const o of groups) {
+        if (o.state !== 'done' || o.redo || !o.used || !r.now || !o.pages.some((p) => p.regions.length || (o === g && r.regions.length)) || !MT.outdated(o.used, r.now)) continue;
+        Object.assign(o, { redo: true, fresh: true, state: 'idle', tries: 0, retryAt: 0 });
+      }
       const retry = [];
       for (const [n, p] of batch.entries()) {
         if (!live(p)) continue;
@@ -358,6 +393,15 @@
   };
   $('.view').onclick = () => { showing = !showing; layer.hidden = !showing; for (const p of pages.values()) p.k = null; tick(); };
   $('.run').onclick = () => { if (on) { stop(); tick(); } else start(); };
+  $('.pair').onclick = () => showTies($('.sheet').hidden);
+  $('.use').onclick = async () => {
+    const r = await send({ type: 'setPairs', pairs: ties.filter((t) => t.tick.checked).map(({ p, input }) => ({ ...p, ...Object.fromEntries(Object.entries(input).map(([k, n]) => [k, n.value])) })) });
+    if (!r.ok) { setText($('.hint'), 'Chưa lưu được. Hãy thử lại.'); return; }
+    showTies(false);
+    start(true);
+  };
+  // Trang truyện hay bắt phím mũi tên để chuyển chương: đừng để việc gõ trong bảng kích hoạt.
+  for (const t of ['keydown', 'keyup', 'keypress']) panel.addEventListener(t, (e) => e.stopPropagation());
   $('.opt').onclick = () => send({ type: 'openOptions' });
 
   let queued = false;
@@ -376,6 +420,8 @@
   // Dùng cho kiểm thử, chỉ thấy được từ extension chứ không thấy được từ trang.
   MT.page = {
     click: (s) => $(s).click(),
+    ties: () => ties.map((t) => ({ a: t.p.a, b: t.p.b, on: t.tick.checked, ...Object.fromEntries(Object.entries(t.input).map(([k, n]) => [k, n.value])) })),
+    type: ([i, k, v]) => { const n = ties[i].input[k]; n.value = v; n.dispatchEvent(new Event('input')); },
     info: () => ({ on, limit, running, fatal, msg: $('.msg').textContent, pages: [...pages.values()].map((p) => ({ url: p.url, part: p.part, done: p.done, error: p.error, shot: p.shot, regions: p.regions })) }),
     boxes: () => [...layer.querySelectorAll('.t')].map((b) => ({ text: b.textContent, size: parseFloat(b.style.fontSize), over: b.firstChild.offsetHeight > b.clientHeight + 1, shown: b.getClientRects().length > 0 })),
   };

@@ -19,4 +19,7 @@
     const slots = Math.max(0, limit - running) || (wantedNow.length && limit > 1 && running === limit ? 1 : 0);
     return wanted.slice(0, slots).map((g) => g.id);
   };
+
+  // Hai bản vai vế không chung từ xưng hô nào nghĩa là quan hệ đã được hiểu khác hẳn: bản dịch theo bản cũ phải làm lại.
+  MT.outdated = (used, now) => now.length > 0 && !used.some((w) => now.includes(w));
 })();
