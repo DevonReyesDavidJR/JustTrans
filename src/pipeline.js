@@ -60,7 +60,7 @@
     const good = loaded.flatMap((v, i) => (v ? [{ ...v, img: i }] : []));
     if (!good.length) return { regions: [], failed, blocked: [] };
 
-    const key = await hex(new TextEncoder().encode(JSON.stringify([9, notes, rev, loaded.map((v) => v?.hash)])));
+    const key = await hex(new TextEncoder().encode(JSON.stringify([10, notes, rev, loaded.map((v) => v?.hash)])));
     // fresh: người đọc bấm thử lại phần bị từ chối, nên không lấy bản đã lưu.
     const hit = !fresh && (await cache.get(key));
     if (hit) return { ...(Array.isArray(hit) ? { regions: hit, blocked: [] } : hit), failed, cached: true };
@@ -112,17 +112,20 @@
       return made.get(b).region;
     };
     const build = async (b, near, { x: x0, y: y0, w, h }) => {
-      if (!MT.toImageRegion(b, spans, width)) return null; // thuộc về nhóm bên cạnh
+      // Bong bóng vắt qua hai nhóm: mỗi nhóm nhận một ô AI khoanh hơi khác nhau, nên quyết định theo nét chữ thật,
+      // kẻo nhóm nào cũng tưởng câu này thuộc nhóm bên cạnh rồi bỏ sót.
+      const cy = b.y + b.h / 2;
+      if (![-80, 0, 80].some((d) => MT.toImageRegion(b, spans, width, cy + d))) return null;
       const [c, g] = draw(spans, width, x0, y0, w, h);
       const r = MT.refine(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { x: b.x - x0, y: b.y - y0, w: b.w, h: b.h }, b.c,
         near.map((o) => ({ x: o.x - x0, y: o.y - y0, w: o.w, h: o.h })), b.src.replace(/\s/g, '').length);
-      const pos = MT.toImageRegion({ ...r.box, x: r.box.x + x0, y: r.box.y + y0 }, spans, width);
+      const pos = MT.toImageRegion({ ...r.box, x: r.box.x + x0, y: r.box.y + y0 }, spans, width, r.mid + y0);
       if (!pos) return null;
       const p = new OffscreenCanvas(r.patch.w, r.patch.h);
       p.getContext('2d').putImageData(new ImageData(r.patch.data, r.patch.w, r.patch.h), 0, 0);
       const patch = 'data:image/webp;base64,' + (await base64(await p.convertToBlob({ type: 'image/webp', quality: 0.85 })));
       const ky = pos.h / r.box.h, dx = r.patch.x - r.box.x, dy = r.patch.y - r.box.y;
-      return { ...pos, patch, at: { x: pos.x + dx / width, y: pos.y + dy * ky, w: r.patch.w / width, h: r.patch.h * ky }, size: r.size / width, src: b.src, vi: b.vi, bg: r.bg, bg2: r.bg2, dir: r.dir, fg: r.fg, solid: r.solid };
+      return { ...pos, patch, at: { x: pos.x + dx / width, y: pos.y + dy * ky, w: r.patch.w / width, h: r.patch.h * ky }, size: r.size / width, src: b.src, who: b.who, vi: b.vi, bg: r.bg, bg2: r.bg2, dir: r.dir, fg: r.fg, solid: r.solid };
     };
     const toRegions = async (list, all) => {
       const out = [];
@@ -156,7 +159,7 @@
         const [c, g] = draw(spans, width, x0, y0, Math.round(Math.min(width, box.x + box.w + mx)) - x0, Math.round(Math.min(y, box.y + box.h + my)) - y0);
         const shift = (o, k) => ({ x: o.x + k * x0, y: o.y + k * y0, w: o.w, h: o.h });
         const found = MT.locate(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height, shift(box, -1), b.c, [...placed.values()].map((o) => shift(o, -1)), b.src.replace(/\s/g, '').length);
-        return { ...shift(found, 1), c: b.c, src: b.src, vi: b.vi };
+        return { ...shift(found, 1), c: b.c, src: b.src, who: b.who, vi: b.vi };
       };
       const same = (b) => { const k = key(b); if (!placed.has(k)) placed.set(k, place(b)); return placed.get(k); };
 

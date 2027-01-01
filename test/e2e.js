@@ -63,13 +63,15 @@ const fakeAI = () => {
     if (self.mode === 'key') return err(400, { message: 'API key not valid' });
     const out = [];
     let i = 0;
+    // AI khoanh không chính xác tuyệt đối: lượt thì lệch xuống, lượt thì lệch lên.
+    const jit = self.calls.length % 2 ? 8 : -8;
     for (const p of body.contents[0].parts) {
       if (!p.inlineData) continue;
       const bm = await createImageBitmap(await (await real('data:image/jpeg;base64,' + p.inlineData.data)).blob());
       const c = new OffscreenCanvas(bm.width, bm.height), g = c.getContext('2d'); g.drawImage(bm, 0, 0);
       const d = g.getImageData(0, 0, c.width, c.height).data;
       let cur = null;
-      const flush = () => { if (cur) out.push({ i, box: [cur.t / c.height, cur.l / c.width, (cur.b + 1) / c.height, (cur.r + 1) / c.width].map((v) => Math.round(v * 1000)), src: '글', vi: 'Ngươi dám phản bội ta sao? Đợi ở đây.' }); cur = null; };
+      const flush = () => { if (cur) out.push({ i, box: [(cur.t + jit) / c.height, cur.l / c.width, (cur.b + 1 + jit) / c.height, (cur.r + 1) / c.width].map((v) => Math.round(v * 1000)), src: '글', vi: 'Ngươi dám phản bội ta sao? Đợi ở đây.' }); cur = null; };
       for (let y = 0; y < c.height; y++) {
         for (let x = 0; x < c.width; x++) {
           const k = (y * c.width + x) * 4;
@@ -90,7 +92,7 @@ const fakeAI = () => {
     const say = (text) => new TextEncoder().encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] })}\r\n\r\n`);
     const gap = self.gap || 0;
     return new Response(new ReadableStream({ async start(c) {
-      c.enqueue(say(study ? '{"profile":' + JSON.stringify({ genre: 'võ hiệp', setting: 'GIANGHO9', tone: 'ta/ngươi', characters: 'A' }) + ',"items":[' : '{"items":['));
+      c.enqueue(say(study ? '{"profile":' + JSON.stringify({ genre: 'võ hiệp', setting: 'GIANGHO9', tone: 'ta/ngươi', characters: 'A', relations: 'A – B: ta/ngươi' }) + ',"items":[' : '{"items":['));
       for (const [k, o] of out.entries()) { if (gap) await new Promise((r) => setTimeout(r, gap)); c.enqueue(say((k ? ',' : '') + JSON.stringify(o))); }
       if (gap) await new Promise((r) => setTimeout(r, gap));
       c.enqueue(say(']}')); c.close();
@@ -223,7 +225,7 @@ const fakeAI = () => {
   await step('ghi chú xưng hô được gửi cho AI', async () => {
     await sw.evaluate(async () => {
       self.mode = 'ok'; await chrome.storage.session.clear(); await MT.cache.clear();
-      await chrome.storage.local.set({ profiles: { S: { n: 3, genre: 'Học đường, tình cảm', tone: 'Thân mật, cậu/tớ', setting: '', characters: '' } }, series: { S: { notes: 'Minho xưng tôi' } }, seriesByKey: { 'localhost/manga/single': 'S' } });
+      await chrome.storage.local.set({ profiles: { S: { n: 3, genre: 'Học đường, tình cảm', tone: 'Thân mật, cậu/tớ', setting: '', characters: '', relations: 'Minho – mẹ: xưng con, gọi mẹ' } }, series: { S: { notes: 'Minho xưng tôi' } }, seriesByKey: { 'localhost/manga/single': 'S' } });
     });
     await page.goto(base + '/single/chapter-1'); await page.waitForTimeout(400); await start(page);
     await until('dịch', (x) => x.pages[0]?.done);
@@ -237,7 +239,6 @@ const fakeAI = () => {
     assert.ok(calls.length >= 2 && calls[0].study && !calls[0].text.includes('GIANGHO9'));
     assert.ok(calls.slice(1).every((c) => c.text.includes('GIANGHO9') && c.at - calls[0].at >= 300));
     await page.evaluate(() => scrollTo(0, document.body.scrollHeight)); await until('cuối', (x) => x.pages.at(-1).done && !x.running);
-    assert.equal(await sw.evaluate(() => self.calls.filter((c) => c.study).length <= 4), true);
   });
   await step('chữ hiện dần từng đoạn, không đợi cả lượt, và không bị trùng khi xong', async () => {
     await sw.evaluate(async () => { self.gap = 700; await MT.cache.clear(); });
@@ -269,6 +270,10 @@ const fakeAI = () => {
   });
   await step('cửa sổ extension và phần cài đặt', async () => {
     await page.goto(base + '/single/chapter-1');
+    await sw.evaluate(async () => {
+      const { profiles } = await chrome.storage.local.get('profiles');
+      await chrome.storage.local.set({ profiles: { ...profiles, S: { n: 3, genre: 'Học đường, tình cảm', tone: 'Thân mật, cậu/tớ', setting: '', characters: '', relations: 'Minho – mẹ: xưng con, gọi mẹ' } } });
+    });
     const id = sw.url().split('/')[2];
     const o = await ctx.newPage(); const errs = []; o.on('pageerror', (e) => errs.push(e.message));
     await o.setViewportSize({ width: 700, height: 520 });
@@ -282,6 +287,7 @@ const fakeAI = () => {
     await o.waitForFunction(() => document.getElementById('notes').value === 'Minho xưng tôi');
     await o.waitForSelector('#ai:not([hidden])');
     assert.equal(await o.textContent('#genre'), 'Học đường, tình cảm');
+    assert.ok((await o.textContent('#rel')).includes('xưng con, gọi mẹ'));
     await o.screenshot({ path: `${OUT}/popup.png` });
     assert.deepEqual(errs, []);
   });

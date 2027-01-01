@@ -29,7 +29,7 @@ const say = (t, bad) => { $('msg').textContent = t; $('msg').className = bad ? '
     const { profiles = {} } = await chrome.storage.local.get('profiles');
     const p = profiles[$('name').value.trim() || key];
     $('ai').hidden = !p;
-    if (p) { $('genre').textContent = p.genre; $('tone').textContent = p.tone; }
+    if (p) { $('genre').textContent = p.genre; $('tone').textContent = p.tone; $('rel').textContent = p.relations ? 'Vai vế: ' + p.relations : ''; }
   };
   showProfile();
   $('again').onclick = async () => {

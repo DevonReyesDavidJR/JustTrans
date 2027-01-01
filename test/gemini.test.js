@@ -68,7 +68,7 @@ test('đọc màu chữ, bỏ qua màu sai định dạng', async () => {
   assert.deepEqual(r.out.map((x) => x.c), [[255, 225, 77], null]);
 });
 test('lập hồ sơ thể loại, dùng lại ở lượt sau, ghi chú của người đọc đứng sau cùng', async () => {
-  const profile = { genre: 'cổ trang cung đấu', setting: 'Joseon', tone: 'trẫm/khanh', characters: 'vua, cận vệ' };
+  const profile = { genre: 'cổ trang cung đấu', setting: 'Joseon', tone: 'trẫm/khanh', characters: 'vua, cận vệ', relations: 'vua – cận vệ: trẫm/khanh' };
   const a = await run([ok({ profile, items: [item] })], { study: true });
   assert.deepEqual(a.profile, profile);
   assert.equal(a.out.length, 1);
@@ -77,6 +77,9 @@ test('lập hồ sơ thể loại, dùng lại ở lượt sau, ghi chú của n
   const body = JSON.parse(b.calls[0].init.body), text = body.contents[0].parts.at(-1).text;
   assert.ok(!body.generationConfig.responseSchema.properties.profile);
   assert.ok(text.indexOf('trẫm/khanh') > 0 && text.indexOf('Vua xưng ta') > text.indexOf('trẫm/khanh'));
+  const order = (x) => JSON.parse(x.calls[0].init.body).generationConfig.responseSchema.propertyOrdering;
+  assert.deepEqual(order(a), ['profile', 'items']);
+  assert.deepEqual(order(await run([ok({ items: [] })], { profile, study: true })), ['items', 'profile']); // bổ sung thì không làm chậm chữ
   assert.equal((await run([ok({ profile: { genre: 'Chưa rõ' }, items: [] })], { study: true })).profile, null);
 });
 test('bỏ ô hỏng', async () => {
@@ -105,4 +108,11 @@ test('tắt mọi bộ lọc Gemini cho tắt; khi bị chặn thì nêu lý do'
   assert.ok(s.length === 4 && s.every((x) => x.threshold === 'OFF'));
   const no = () => ok([], { finishReason: 'PROHIBITED_CONTENT' });
   assert.equal((await run([no(), no()])).err.message, 'PROHIBITED_CONTENT');
+});
+test('ai nói với ai: đứng trước bản dịch, và đi kèm thoại phía trước', async () => {
+  const r = await run([ok([{ ...item, who: 'mẹ>con' }])], { context: [{ src: 'hi', who: 'con>mẹ', vi: 'chào mẹ' }] });
+  const body = JSON.parse(r.calls[0].init.body), o = body.generationConfig.responseSchema.properties.items.items.propertyOrdering;
+  assert.ok(o.indexOf('who') < o.indexOf('vi'));
+  assert.ok(body.contents[0].parts.at(-1).text.includes('[con>mẹ] hi => chào mẹ'));
+  assert.equal(r.out[0].who, 'mẹ>con');
 });

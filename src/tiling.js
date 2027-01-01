@@ -41,8 +41,8 @@
 
   // spans: các ảnh xếp dọc trong cột, {img, y0, h}. Trả về tỉ lệ theo ảnh chứa tâm của ô chữ;
   // y có thể âm hoặc vượt 1 khi bong bóng nằm vắt qua hai ảnh.
-  MT.toImageRegion = (box, spans, width) => {
-    const cy = box.y + box.h / 2;
+  // cy: tâm của chữ, khi đã biết chính xác hơn tâm ô.
+  MT.toImageRegion = (box, spans, width, cy = box.y + box.h / 2) => {
     const s = spans.find((v) => cy >= v.y0 && cy < v.y0 + v.h);
     if (!s || s.img < 0) return null;
     return { img: s.img, x: box.x / width, y: (box.y - s.y0) / s.h, w: box.w / width, h: box.h / s.h };

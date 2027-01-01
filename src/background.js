@@ -51,11 +51,16 @@ const seriesFor = async (pageUrl) => {
   return { id: name || key, title: name || '', notes: series[name]?.notes || '', rev: series[name]?.rev || 0 };
 };
 
-// Hồ sơ thể loại của từng bộ, do AI lập ngay trong những lượt dịch đầu nên không tốn thêm lượt.
-const STUDY = 3;
-const profileOf = async (id) => (await chrome.storage.local.get('profiles')).profiles?.[id] || null;
-const saveProfile = async (id, profile) => {
+// Hồ sơ từng bộ (thể loại, nhân vật, vai vế), do AI lập và bổ sung ngay trong các lượt dịch nên không tốn thêm lượt.
+// Quan hệ giữa các nhân vật thường lộ dần, nên những lượt đầu lượt nào cũng bổ sung, về sau thì thỉnh thoảng.
+const STUDY = 30;
+// Hồ sơ lập trước khi có mục vai vế (relations) hay ghi sai xưng hô, nên bỏ và phân tích lại.
+const profileOf = async (id) => { const p = (await chrome.storage.local.get('profiles')).profiles?.[id]; return p?.relations === undefined ? null : p; };
+const saveProfile = async (id, profile, base) => {
   const { profiles = {} } = await chrome.storage.local.get('profiles');
+  const now = profiles[id];
+  // Các lượt chạy song song cùng bổ sung: đừng để lượt về sau xóa mất quan hệ mà lượt khác vừa ghi.
+  if (now?.relations && now.n !== base && now.relations.length > profile.relations.length) profile = { ...profile, characters: now.characters, relations: now.relations };
   await chrome.storage.local.set({ profiles: { ...profiles, [id]: { ...profile, n: (profiles[id]?.n || 0) + 1 } } });
 };
 const studying = new Map();
@@ -66,9 +71,9 @@ const askWithProfile = async (s, run) => {
   let done;
   if (!profile) studying.set(s.id, new Promise((ok) => { done = ok; }));
   try {
-    const study = (profile?.n || 0) < STUDY;
+    const study = !profile || !profile.relations || (profile.n || 0) < STUDY || Math.random() < 0.2;
     const r = await run({ profile, title: s.title, study, onProfile: (p) => done?.(p) });
-    if (study && r.profile && r.boxes.length) await saveProfile(s.id, r.profile);
+    if (study && r.profile && r.boxes.length) await saveProfile(s.id, r.profile, profile?.n);
     return r.boxes;
   } finally { if (done) { studying.delete(s.id); done(); } }
 };

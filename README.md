@@ -14,7 +14,7 @@ API key: dán vào phần cài đặt của extension, hoặc tạo tệp `confi
 2. Cuộn đọc. Extension dịch sẵn 6 trang phía trước.
 3. Bảng ở góc phải dưới: xem bản gốc, dừng, tiếp tục.
 
-AI tự nhận ra thể loại, bối cảnh và cách xưng hô của bộ truyện trong những lượt dịch đầu, rồi dùng cho mọi chương. Xem kết quả trong cửa sổ extension; nếu sai, bấm **Phân tích lại và dịch lại**, hoặc ghi tên nhân vật và cách xưng hô vào ô ghi chú (ghi chú luôn được ưu tiên).
+AI tự nhận ra thể loại, bối cảnh, nhân vật và vai vế (ai gọi ai là gì), bổ sung dần khi đọc và dùng cho mọi chương. Xem kết quả trong cửa sổ extension; nếu sai, bấm **Phân tích lại và dịch lại**, hoặc ghi tên nhân vật và cách xưng hô vào ô ghi chú (ghi chú luôn được ưu tiên).
 
 ## Tự cập nhật
 1. Mở phần cài đặt của extension, bấm **Chọn thư mục cài đặt**, chọn đúng thư mục đã nạp vào Chrome.

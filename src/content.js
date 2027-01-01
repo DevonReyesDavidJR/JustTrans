@@ -177,7 +177,7 @@
 
   const stop = (text, kind = 'stop') => { on = false; fatal = text ? { text, kind } : null; };
 
-  const contextBefore = (g) => groups.slice(0, groups.indexOf(g)).flatMap((x) => x.pages).flatMap((p) => p.regions).slice(-8).map(({ src, vi }) => ({ src, vi }));
+  const contextBefore = (g) => groups.slice(0, groups.indexOf(g)).flatMap((x) => x.pages).flatMap((p) => p.regions).slice(-10).map(({ src, who, vi }) => ({ src, who, vi }));
 
   // Trả về true khi lỗi này áp dụng cho cả chương, không phải riêng nhóm ảnh.
   const globalError = (r) => {

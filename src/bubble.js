@@ -399,7 +399,7 @@
       for (let k = 0; k < hole.length; k++) if (alpha[k]) { px4[k * 4] = rgb[k * 3]; px4[k * 4 + 1] = rgb[k * 3 + 1]; px4[k * 4 + 2] = rgb[k * 3 + 2]; px4[k * 4 + 3] = veil ? alpha[k] * 0.6 : alpha[k]; }
       patch = { x: X0, y: Y0, w, h, data: px4 };
     }
-    const out = { box: { x: l, y: t, w: r - l + 1, h: b - t + 1 }, bg: pick.bg.map(Math.round), fg, solid, size: (est || lineH) * 0.95, patch };
+    const out = { box: { x: l, y: t, w: r - l + 1, h: b - t + 1 }, bg: pick.bg.map(Math.round), fg, solid, mid: (T + B) / 2, size: (est || lineH) * 0.95, patch };
     if (solid && pick.bg2 && dist(pick.bg, pick.bg2) > 20) Object.assign(out, { bg2: pick.bg2.map(Math.round), dir: pick.dir });
     return out;
   };
